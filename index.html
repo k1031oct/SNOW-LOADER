@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SNOW LOADER ― 本格雪合戦・雪玉供給係（テスト版）</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="top-bar">
+        <div class="brand">
+          <span class="brand-title">SNOW LOADER</span>
+          <span id="hud-stage-name" class="stage-pill">ステージ待機中</span>
+        </div>
+        <div class="hud-metrics">
+          <span id="hud-env-info" class="metric">-</span>
+          <span id="hud-enemies" class="metric metric-accent">撃破 0 / 0</span>
+          <span id="hud-snow-stock" class="metric metric-snow">雪ストック: 0</span>
+          <span id="hud-score" class="metric metric-score">スコア: 0 pt</span>
+        </div>
+        <div class="top-actions">
+          <button id="btn-mute" class="btn-ghost" type="button">音: ON</button>
+          <button id="btn-back-title" class="btn-ghost" type="button">タイトル</button>
+        </div>
+      </header>
+
+      <main class="stage-frame">
+        <canvas id="game-canvas"></canvas>
+
+        <div id="notice-list" class="notice-list"></div>
+
+        <!-- タイトル＆ステージ選択オーバーレイ -->
+        <section id="title-overlay" class="overlay">
+          <div class="modal modal-wide">
+            <p class="eyebrow">シュール学園 冬の校庭決戦 ― 兵站クラフト × 熱圧縮物理</p>
+            <h1>SNOW LOADER</h1>
+            <p class="lead">
+              前線で戦う味方AIの後ろで、黙々と雪をかき・握り・設備で自動工場化する「雪玉供給職人」ゲーム。<br />
+              パウダースノーは<strong>長押し摩擦熱 U_vib</strong>で固め、ベチャ雪は<strong>氷玉（反則）</strong>になる前に離せ！
+            </p>
+            <div id="stage-cards" class="stage-cards"></div>
+          </div>
+        </section>
+
+        <!-- リザルトオーバーレイ -->
+        <section id="result-overlay" class="overlay hidden">
+          <div class="modal">
+            <h2 id="result-title">結果</h2>
+            <p id="result-reason" class="result-reason"></p>
+            <table id="result-table" class="result-table"></table>
+            <div class="result-actions">
+              <button id="btn-retry" class="btn-primary" type="button">もう一度挑戦</button>
+              <button id="btn-result-title" class="btn-ghost" type="button">ステージ選択へ</button>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer class="bottom-bar">
+        <div id="tool-bar" class="tool-bar"></div>
+      </footer>
+    </div>
+
+    <script type="module" src="./dist/main.js"></script>
+  </body>
+</html>

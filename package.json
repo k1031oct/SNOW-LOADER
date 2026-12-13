@@ -1,0 +1,22 @@
+{
+  "name": "snow-loader",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "SURREAL SCHOOL LAB [05/06] - 本格雪合戦・雪玉供給係 SNOW LOADER",
+  "license": "Proprietary",
+  "seriesMeta": {
+    "gameId": "snow-loader",
+    "seriesIndex": "05/06",
+    "title": "SNOW LOADER",
+    "subtitle": "SURREAL SCHOOL SNOWBALL LOGISTICS",
+    "taglineJa": "兵站クラフト × 雪質・熱圧縮物理シミュレーション"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build-web.mjs",
+    "build:win": "node scripts/build-win.mjs",
+    "test": "tsc -p tsconfig.test.json && node --test dist-test/tests/*.test.js",
+    "serve": "node serve.mjs"
+  }
+}

@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+dist-test/
+
+# Desktop (.NET / WebView2) generated files & build outputs
+desktop/bin/
+desktop/obj/
+desktop/publish_out/
+desktop/bundle.html
+desktop/app.ico
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/

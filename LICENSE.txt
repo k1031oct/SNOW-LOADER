@@ -1,0 +1,18 @@
+================================================================================
+SNOW LOADER - THIRD-PARTY OPEN SOURCE SOFTWARE NOTICES & LICENSES
+================================================================================
+This product includes the following open-source software components.
+
+--------------------------------------------------------------------------------
+Package: Microsoft.NETCore.App / System.Windows.Forms (.NET Runtime)
+License: MIT License
+--------------------------------------------------------------------------------
+Copyright (c) .NET Foundation and Contributors
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software.
+
+--------------------------------------------------------------------------------
+Package: Microsoft.Web.WebView2 (1.0.2903.40)
+License: BSD-style Redistribution License
+--------------------------------------------------------------------------------
+Copyright (C) Microsoft Corporation. All rights reserved.
+Redistribution and use in binary forms, with or without modification, are permitted provided that the copyright notice and disclaimer are retained.
