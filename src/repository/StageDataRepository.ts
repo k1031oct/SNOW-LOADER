@@ -1,101 +1,107 @@
 import { FacilityCatalogItem, FacilityKind, StageConfig } from "../model/types.js";
 
-const HIGH_SCORE_STORAGE_KEY = "snow_loader_high_scores_v1";
-
-/** 雪壁（バリケード）1基の構築に必要な余剰雪コスト */
-export const SNOW_WALL_COST = 35;
+const HIGH_SCORE_STORAGE_KEY = "snow_loader_power_defense_high_scores_v1";
 
 /**
- * ステージ設定・設備カタログ・ハイスコア永続化を担う Repository
+ * クラス対抗ステージ設定・ハイスコア永続化を担う Repository
  * （MVVM + Repository パターン準拠）
+ *
+ * ※ クラス名（「〇年△組」）および編成人数（4人版 / 5人版）は StageConfig と
+ *    createStageConfig() の overrides で自由に差し替え可能。
  */
 export class StageDataRepository {
   private readonly stages: StageConfig[] = [
     {
       id: "stage_1_standard",
       order: 1,
-      title: "第1戦：標準雪の校庭",
-      subtitle: "基本の握りとトスを体得せよ",
+      title: "第1戦：3年2組 vs 3年1組",
+      subtitle: "標準雪・4人版 ― 役割分担と温度管理の基本",
+      allyClassName: "3年2組",
+      enemyClassName: "3年1組",
+      teamSize: 4,
+      castleMaxHp: 240,
+      wallBaseMaxHp: 100,
+      enemyLogisticsInterval: 2.3,
       snowKind: "STANDARD",
       ambientTempC: -1.5,
       ambientHumidity: 0.55,
       baseWind: { x: 18, y: 8 },
       blizzardIntensity: 0.25,
-      initialSnowDepth: 75,
-      initialSnowStock: 60,
-      allyCount: 3,
-      enemyWaveCount: 7,
-      enemyHp: 100,
-      enemyThrowInterval: 2.8,
+      initialSnowDepth: 82,
       strategyHint:
-        "雪エリアをドラッグでかき集め、長押しで緑の『極上』ゾーンまで握ってから奥の味方へフリックでトス！",
+        "雪を集めて『作る係』『壁作り』『壁強化』へ配ろう。溶かしてから冷ますと最強・諸刃の『氷玉』が作れる！",
     },
     {
       id: "stage_2_powder_blizzard",
       order: 2,
-      title: "第2戦：パウダースノー吹雪",
-      subtitle: "氷点下・強風 ― 摩擦熱とストーブで固めろ",
+      title: "第2戦：3年2組 vs 3年3組",
+      subtitle: "パウダースノー吹雪・5人版 ― 擦って温めろ！",
+      allyClassName: "3年2組",
+      enemyClassName: "3年3組",
+      teamSize: 5,
+      castleMaxHp: 280,
+      wallBaseMaxHp: 110,
+      enemyLogisticsInterval: 1.9,
       snowKind: "POWDER",
       ambientTempC: -7.5,
       ambientHumidity: 0.28,
       baseWind: { x: 88, y: 18 },
       blizzardIntensity: 0.85,
-      initialSnowDepth: 80,
-      initialSnowStock: 90,
-      allyCount: 3,
-      enemyWaveCount: 9,
-      enemyHp: 110,
-      enemyThrowInterval: 2.4,
+      initialSnowDepth: 84,
       strategyHint:
-        "パウダースノーは水分不足で崩れやすい！長めに握って摩擦熱 U_vib を溜めるか、ミニストーブで周囲を温めよう。",
+        "氷点下のさらさら雪はそのままでは崩れ玉になる！保管場所を『擦って』摩擦熱と温度を上げて固めよう。",
     },
     {
       id: "stage_3_wet_spring",
       order: 3,
-      title: "第3戦：ベチャ雪・春の陣",
-      subtitle: "高温多湿 ― 氷玉（反則）を回避せよ",
+      title: "第3戦：3年2組 vs 3年4組",
+      subtitle: "ベチャ雪春の陣・5人版 ― うちわで冷まして凍結！",
+      allyClassName: "3年2組",
+      enemyClassName: "3年4組",
+      teamSize: 5,
+      castleMaxHp: 300,
+      wallBaseMaxHp: 120,
+      enemyLogisticsInterval: 1.7,
       snowKind: "WET",
       ambientTempC: 2.2,
       ambientHumidity: 0.86,
       baseWind: { x: -42, y: 10 },
       blizzardIntensity: 0.4,
-      initialSnowDepth: 70,
-      initialSnowStock: 100,
-      allyCount: 3,
-      enemyWaveCount: 11,
-      enemyHp: 120,
-      enemyThrowInterval: 2.1,
+      initialSnowDepth: 78,
       strategyHint:
-        "ベチャ雪は一瞬で固まり、握りすぎると『氷玉』になって味方が反則退場！扇風機で冷やして締めるか、短押しで繊細に握ろう。",
+        "高温多湿の雪は溶けて重くなりやすい！うちわで適度に冷やせば極上玉、-1℃以下まで冷やせば諸刃の氷玉になる！",
     },
   ];
 
+  /**
+   * G3 方針により本ラウンドでは UI・ゲームループから無効化されている旧設備カタログ（コード保持）
+   */
   private readonly facilityCatalog: FacilityCatalogItem[] = [
     {
       kind: "PRESS_MACHINE",
-      name: "雪玉製造機",
-      description: "周囲の雪から安全・高速に良質な雪玉を自動量産してトス。",
+      name: "雪玉製造機（旧）",
+      description: "G3 方針で無効化済み。後継は『作る係』のクラスメイト。",
       snowCost: 55,
       intervalSec: 2.5,
     },
     {
       kind: "ROLLING_LANE",
-      name: "坂道転がしレーン",
-      description: "小雪玉を転がして雪だるま式に大型化！高威力の巨大玉を供給。",
+      name: "坂道転がしレーン（旧）",
+      description: "G3 方針で無効化済み。",
       snowCost: 75,
       intervalSec: 4.4,
     },
     {
       kind: "STOVE",
-      name: "ミニストーブ",
-      description: "周囲の空間パケットを加温・加湿。パウダースノーの固化を促進。",
+      name: "ミニストーブ（旧）",
+      description: "G3 方針で無効化済み。後継は保管場所を『擦る』操作。",
       snowCost: 50,
       intervalSec: 0,
     },
     {
       kind: "FAN",
-      name: "扇風機",
-      description: "周囲の空間パケットを冷却・除湿。ベチャ雪の氷玉化を防止。",
+      name: "扇風機（旧）",
+      description: "G3 方針で無効化済み。後継は保管場所を『うちわで仰ぐ』操作。",
       snowCost: 50,
       intervalSec: 0,
     },
@@ -114,12 +120,28 @@ export class StageDataRepository {
     return { ...found, baseWind: { ...found.baseWind } };
   }
 
-  /** 兵站設備カタログを取得する */
+  /**
+   * クラス名や編成人数（4人版／5人版）などを部分差し替えしてステージ設定を生成する
+   */
+  public createStageConfig(
+    stageId: string,
+    overrides?: Partial<StageConfig>
+  ): StageConfig {
+    const base = this.getStageById(stageId);
+    if (!overrides) return base;
+    return {
+      ...base,
+      ...overrides,
+      baseWind: overrides.baseWind ? { ...overrides.baseWind } : { ...base.baseWind },
+    };
+  }
+
+  /** 旧設備カタログを取得する（G3 方針により本ラウンドでは未使用・互換保持） */
   public getFacilityCatalog(): FacilityCatalogItem[] {
     return this.facilityCatalog.map((item) => ({ ...item }));
   }
 
-  /** 種別から設備カタログ項目を取得する */
+  /** 種別から旧設備カタログ項目を取得する（G3 方針により本ラウンドでは未使用・互換保持） */
   public getFacilitySpec(kind: FacilityKind): FacilityCatalogItem {
     const found = this.facilityCatalog.find((c) => c.kind === kind);
     if (!found) {

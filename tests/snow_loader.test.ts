@@ -1,122 +1,365 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { DeterministicPrng } from "../src/model/DeterministicPrng.js";
+import {
+  ALLY_WALL_Y,
+  ENEMY_CASTLE_Y,
+  ENEMY_WALL_Y,
+  FrontlineAIController,
+  WALL_BUILD_SNOW_COST,
+  WALL_REINFORCE_SNOW_COST,
+} from "../src/model/FrontlineAIController.js";
 import { SnowPhysicsEngine } from "../src/model/SnowPhysicsEngine.js";
-import { SpacePacketEngine } from "../src/model/SpacePacketEngine.js";
+import { WORK_AREA_BOUNDS } from "../src/model/SpacePacketEngine.js";
+import { Projectile } from "../src/model/types.js";
 import { StageDataRepository } from "../src/repository/StageDataRepository.js";
 import { GameViewModel } from "../src/viewmodel/GameViewModel.js";
 
-test("パウダースノーは摩擦熱 U_vib 不足で崩れ玉(0点)、十分な長押し圧縮で極上玉になる", () => {
-  const physics = new SnowPhysicsEngine();
-  const state = physics.createEmptyCraftingState(-8.0, 0.25);
-  physics.addScoopedSnow(state, 70, -8.0, 0.25);
-  state.isCompressing = true;
-
-  // 短時間圧縮: U_vib 不足のため崩れ玉（0点）
-  physics.stepCompression(state, 0.35);
-  assert.equal(state.previewPhase, "CRUMBLE");
-  assert.equal(state.previewQuality, 0);
-
-  // 継続して長押し圧縮: U_vib が蓄積し適正密度に到達して極上玉になる
-  let reachedOptimal = false;
-  for (let i = 0; i < 40; i++) {
-    physics.stepCompression(state, 0.1);
-    if (state.previewPhase === "OPTIMAL") {
-      reachedOptimal = true;
-      assert.ok(state.previewQuality >= 75);
-      break;
-    }
-  }
-  assert.equal(reachedOptimal, true, "パウダースノーが摩擦熱圧縮で極上玉に到達すること");
-});
-
-test("ベチャ雪は握りすぎると臨界密度を超えて氷玉(ICE)へ相転移する", () => {
-  const physics = new SnowPhysicsEngine();
-  const state = physics.createEmptyCraftingState(2.2, 0.88);
-  physics.addScoopedSnow(state, 70, 2.2, 0.88);
-  state.isCompressing = true;
-
-  for (let i = 0; i < 30; i++) {
-    physics.stepCompression(state, 0.1);
-  }
-  assert.equal(state.previewPhase, "ICE");
-  assert.equal(state.previewQuality, 0);
-});
-
-test("ミニストーブと扇風機が周辺空間パケットの温度・湿度を局所制御する", () => {
-  const repo = new StageDataRepository();
-  const space = new SpacePacketEngine();
-  const powderStage = repo.getStageById("stage_2_powder_blizzard");
-  const grid = space.createGrid(powderStage);
-
-  const stove = {
-    id: "fac_stove",
-    kind: "STOVE" as const,
-    x: 300,
-    y: 480,
-    cooldownSec: 0,
-    intervalSec: 0,
-    rollingProgress: 0,
-    rollingScale: 1,
-  };
-
-  const beforeCell = space.getCellAt(grid, 300, 480)!;
-  const beforeTemp = beforeCell.temperatureC;
-  const beforeHum = beforeCell.humidity;
-
-  for (let i = 0; i < 40; i++) {
-    space.step(grid, [stove], i * 0.05, 0.05, powderStage.baseWind);
-  }
-
-  const afterCell = space.getCellAt(grid, 300, 480)!;
-  assert.ok(afterCell.temperatureC > beforeTemp + 3.0, "ストーブ周辺が加温されること");
-  assert.ok(afterCell.humidity > beforeHum + 0.1, "ストーブ周辺が加湿されること");
-});
-
-test("氷玉を供給して味方が投げると反則退場(FOUL_ICE_BALL)でゲームオーバーになる", () => {
+test("クラス名差し替えと4人版/5人版の役割分担・個人保管場所生成が設定通りに機能する", () => {
   const repo = new StageDataRepository();
   const vm = new GameViewModel(repo);
-  vm.startStage("stage_3_wet_spring", 42);
 
-  // ベチャ雪をかき集めて過圧縮（氷玉化）
-  vm.scoopAt(400, 480, 60);
-  vm.beginCompression();
-  for (let i = 0; i < 50; i++) {
+  // 4人版＋カスタムクラス名差し替え
+  vm.startStage("stage_1_standard", 101, {
+    allyClassName: "2年5組",
+    enemyClassName: "2年1組",
+    teamSize: 4,
+  });
+  const s4 = vm.getUiState();
+  assert.equal(s4.allyCastle.className, "2年5組");
+  assert.equal(s4.enemyCastle.className, "2年1組");
+  assert.equal(s4.teamSize, 4);
+  assert.equal(s4.allies.length, 4);
+  assert.equal(s4.enemies.length, 4);
+  assert.equal(s4.allies.filter((u) => u.role === "THROWER").length, 1);
+  assert.equal(s4.allies.filter((u) => u.role === "MAKER").length, 1);
+  assert.equal(s4.allies.filter((u) => u.role === "WALL_BUILDER").length, 1);
+  assert.equal(s4.allies.filter((u) => u.role === "WALL_REINFORCER").length, 1);
+  for (const unit of [...s4.allies, ...s4.enemies]) {
+    assert.ok(unit.storage, "全クラスメイトが個人保管場所を持つこと");
+    assert.equal(unit.storage.snowAmount, 0, "初期保管雪は0であること");
+    assert.equal(unit.ammoQueue.length, 0, "初期弾薬は0であること");
+  }
+
+  // 5人版（投げる係×2＋他1人ずつ）
+  vm.setTeamSizeOverride(5);
+  vm.startStage("stage_1_standard", 102);
+  const s5 = vm.getUiState();
+  assert.equal(s5.teamSize, 5);
+  assert.equal(s5.allies.length, 5);
+  assert.equal(s5.enemies.length, 5);
+  assert.equal(s5.allies.filter((u) => u.role === "THROWER").length, 2);
+  assert.equal(s5.allies.filter((u) => u.role === "MAKER").length, 1);
+  assert.equal(s5.allies.filter((u) => u.role === "WALL_BUILDER").length, 1);
+  assert.equal(s5.allies.filter((u) => u.role === "WALL_REINFORCER").length, 1);
+});
+
+test("雪の流れが一本化され、空保管場所では投げず、収集→配布→作る係→投げる係で投擲される", () => {
+  const repo = new StageDataRepository();
+  const vm = new GameViewModel(repo);
+  vm.startStage("stage_1_standard", 202, { teamSize: 4 });
+
+  // 何も配らない状態では弾も作られず投げられない
+  for (let i = 0; i < 60; i++) {
     vm.tick(0.05);
   }
-  assert.equal(vm.getUiState().crafting.previewPhase, "ICE");
+  assert.equal(vm.getUiState().stats.craftedCount, 0);
+  assert.equal(vm.getUiState().stats.thrownCount, 0);
+  assert.equal(vm.getUiState().facilities.length, 0, "G3旧設備は無効（常に空）");
 
-  // 味方へトス
-  const tossed = vm.tossCraftedSnowball(400, 480, 500);
-  assert.equal(tossed, true);
+  // フィールドの雪グリッドから採取して、作る係へ配布
+  const maker = vm.getUiState().allies.find((u) => u.role === "MAKER")!;
+  const scooped = vm.scoopAt(400, WORK_AREA_BOUNDS.top + 40, 45);
+  assert.equal(scooped, true);
+  assert.ok(vm.getUiState().carrier.snowAmount >= 40);
 
-  // トス着弾〜味方投擲までシミュレーションを進める
+  const distributed = vm.distributeToStorage(maker.id);
+  assert.equal(distributed, true);
+  assert.ok(maker.storage.snowAmount >= 40);
+  assert.equal(vm.getUiState().carrier.snowAmount, 0);
+
+  // 作る係が玉にしてパスし、投げる係が投擲するまで進める
   for (let i = 0; i < 120; i++) {
     vm.tick(0.05);
-    if (vm.getUiState().phase === "GAME_OVER") break;
   }
-
-  const finalState = vm.getUiState();
-  assert.equal(finalState.phase, "GAME_OVER");
-  assert.equal(finalState.gameOverReason, "FOUL_ICE_BALL");
-  assert.equal(finalState.stats.foulOccurred, true);
+  const after = vm.getUiState();
+  assert.ok(after.stats.craftedCount >= 1, "作る係が保管雪から雪玉を作ること");
+  assert.ok(after.stats.thrownCount >= 1, "投げる係が受け取った雪玉を投擲すること");
 });
 
-test("雪玉製造機・坂道転がしレーンを設置すると自動で雪玉が供給される", () => {
+test("個人保管場所の温度管理：擦ると温まり溶け、溶けた後に仰いで冷ますと凍って氷玉になる", () => {
+  const physics = new SnowPhysicsEngine();
+
+  // 1. パウダー雪：そのままでは CRUMBLE、擦って摩擦熱と温度を上げると OPTIMAL
+  const powderStorage = physics.createStorage(-7.5, 0.28, 40);
+  assert.equal(powderStorage.moistureState, "DRY_POWDER");
+  assert.equal(physics.evaluateStorageSnowball(powderStorage).phase, "CRUMBLE");
+
+  for (let i = 0; i < 5; i++) {
+    physics.rubStorage(powderStorage, 0.8);
+  }
+  assert.equal(powderStorage.moistureState, "PACKABLE");
+  assert.equal(physics.evaluateStorageSnowball(powderStorage).phase, "OPTIMAL");
+
+  // 2. 擦り続けると雪が溶ける（hasMelted = true, moistureState = MELTED）
+  let melted = false;
+  for (let i = 0; i < 15; i++) {
+    if (physics.rubStorage(powderStorage, 0.8).meltedNow) melted = true;
+  }
+  assert.equal(melted, true, "擦り続けると融解イベントが発火すること");
+  assert.equal(powderStorage.hasMelted, true);
+  assert.equal(powderStorage.moistureState, "MELTED");
+
+  // 3. 溶けたあとにうちわで仰いで冷ますと凍って氷玉（FROZEN_ICE -> ICE）になる
+  let froze = false;
+  for (let i = 0; i < 10; i++) {
+    if (physics.fanStorage(powderStorage, 0.8).frozeNow) froze = true;
+  }
+  assert.equal(froze, true, "溶けたあとに冷ますと凍結イベントが発火すること");
+  assert.equal(powderStorage.moistureState, "FROZEN_ICE");
+  const iceSpec = physics.craftSnowballFromStorage(powderStorage, 18);
+  assert.ok(iceSpec !== null);
+  assert.equal(iceSpec!.phase, "ICE");
+
+  // 4. 一度も溶けていない雪を冷やしても氷（FROZEN_ICE）にはならない
+  const dryOnlyStorage = physics.createStorage(-2.0, 0.5, 40);
+  assert.equal(dryOnlyStorage.hasMelted, false);
+  for (let i = 0; i < 12; i++) {
+    const res = physics.fanStorage(dryOnlyStorage, 0.8);
+    assert.equal(res.frozeNow, false);
+  }
+  assert.ok(dryOnlyStorage.moistureState !== "FROZEN_ICE");
+});
+
+test("氷玉は反則ゲームオーバーにならず、自軍城壁に実ダメージを与えつつ敵へ高威力で届く諸刃仕様", () => {
   const repo = new StageDataRepository();
-  const vm = new GameViewModel(repo);
-  vm.startStage("stage_1_standard", 99);
+  const stage = repo.createStageConfig("stage_1_standard", {
+    teamSize: 4,
+    enemyLogisticsInterval: 99,
+  });
+  const physics = new SnowPhysicsEngine();
+  const ai = new FrontlineAIController(physics);
+  const prng = new DeterministicPrng(303);
+  const bf = ai.createBattlefield(stage, prng, 4);
 
-  // 製造機を設置
-  vm.selectTool("PRESS_MACHINE");
-  const placed = vm.placeSelectedBuild(300, 480);
-  assert.equal(placed, true);
+  // 全区画に敵壁がある状態にし、味方の投げる係が氷玉を中央へ投擲（自軍中央壁＋敵中央壁を通過）
+  bf.enemyWalls[0].hp = stage.wallBaseMaxHp;
+  bf.enemyWalls[2].hp = stage.wallBaseMaxHp;
+  const allyCenterWall = bf.allyWalls[1];
+  assert.ok(allyCenterWall.hp > 0);
+  const beforeAllyWallHp = allyCenterWall.hp;
 
-  // 生産サイクル分だけ時間を進める
+  const enemyCenterWall = bf.enemyWalls[1];
+  assert.ok(enemyCenterWall.hp > 0);
+  const beforeEnemyWallHp = enemyCenterWall.hp;
+
+  const thrower = bf.allies.find((u) => u.role === "THROWER")!;
+  const iceSpec = physics.buildSpec("ICE", 1.18, 95, "MAKER", 1.0);
+  thrower.ammoQueue.push(iceSpec);
+  thrower.throwCooldown = 0;
+
+  const projectiles: Projectile[] = [];
+  let totalFriendlyWallDmg = 0;
   for (let i = 0; i < 80; i++) {
-    vm.tick(0.05);
+    const ev = ai.step(
+      stage,
+      bf.allyCastle,
+      bf.enemyCastle,
+      bf.allyWalls,
+      bf.enemyWalls,
+      bf.allies,
+      bf.enemies,
+      projectiles,
+      [],
+      { x: 0, y: 0 },
+      prng,
+      0.05
+    );
+    totalFriendlyWallDmg += ev.friendlyWallDamage;
   }
 
-  const state = vm.getUiState();
-  assert.ok(state.stats.suppliedCount >= 1, "製造機から自動で雪玉が供給されること");
-  assert.ok(state.scoreBreakdown.qualityPoints > 0, "品質スコアが加算されること");
+  assert.ok(
+    allyCenterWall.hp < beforeAllyWallHp && totalFriendlyWallDmg > 0,
+    "氷玉が射線上の自軍城壁に実ダメージを与えること"
+  );
+  assert.ok(
+    enemyCenterWall.hp < beforeEnemyWallHp,
+    "氷玉が敵城壁にも高威力ダメージを与えること"
+  );
+  assert.equal(
+    beforeEnemyWallHp - enemyCenterWall.hp,
+    Math.min(beforeEnemyWallHp, 85),
+    "氷玉の敵城壁ダメージが最高威力(85)であること"
+  );
+
+  // ViewModel 上でも氷玉投擲で反則ゲームオーバーにならないことを確認
+  const vm = new GameViewModel(repo);
+  vm.startStage("stage_1_standard", 304, { teamSize: 4, enemyLogisticsInterval: 99 });
+  const maker = vm.getUiState().allies.find((u) => u.role === "MAKER")!;
+  vm.scoopAt(400, WORK_AREA_BOUNDS.top + 40, 40);
+  vm.distributeToStorage(maker.id);
+  for (let i = 0; i < 12; i++) vm.rubStorage(maker.id, 0.8);
+  for (let i = 0; i < 10; i++) vm.fanStorage(maker.id, 0.8);
+  assert.equal(maker.storage.moistureState, "FROZEN_ICE");
+  for (let i = 0; i < 80; i++) vm.tick(0.05);
+  assert.equal(vm.getUiState().phase, "PLAYING", "氷玉を投げても反則にならないこと");
+  assert.ok(
+    vm.getUiState().stats.friendlyWallDamage > 0,
+    "ViewModel統計にも自軍城壁への諸刃ダメージが記録されること"
+  );
+});
+
+test("城壁の構築・強化、2段構え防御（開口区画から城本体被弾）、城陥落による勝敗が機能する", () => {
+  const repo = new StageDataRepository();
+  const stage = repo.createStageConfig("stage_1_standard", {
+    teamSize: 4,
+    castleMaxHp: 100,
+    wallBaseMaxHp: 100,
+    enemyLogisticsInterval: 99,
+  });
+  const physics = new SnowPhysicsEngine();
+  const ai = new FrontlineAIController(physics);
+  const prng = new DeterministicPrng(404);
+  const bf = ai.createBattlefield(stage, prng, 4);
+
+  // 1. 城壁を作る係・強化する係に雪を配ると、左区画構築＆中央区画強化が実行される
+  const builder = bf.allies.find((u) => u.role === "WALL_BUILDER")!;
+  const reinforcer = bf.allies.find((u) => u.role === "WALL_REINFORCER")!;
+  physics.depositToStorage(builder.storage, WALL_BUILD_SNOW_COST + 6, -1.0, 0.55);
+  physics.depositToStorage(reinforcer.storage, WALL_REINFORCE_SNOW_COST + 30, -1.0, 0.55);
+  assert.equal(bf.allyWalls[0].hp, 0, "開幕の左区画は未構築であること");
+  const initialCenterLevel = bf.allyWalls[1].reinforceLevel;
+  const initialCenterHp = bf.allyWalls[1].hp;
+
+  const projectiles: Projectile[] = [];
+  for (let i = 0; i < 100; i++) {
+    ai.step(
+      stage,
+      bf.allyCastle,
+      bf.enemyCastle,
+      bf.allyWalls,
+      bf.enemyWalls,
+      bf.allies,
+      bf.enemies,
+      projectiles,
+      [],
+      { x: 0, y: 0 },
+      prng,
+      0.05
+    );
+  }
+  assert.ok(bf.allyWalls[0].hp > 0, "城壁を作る係が未構築区画に城壁を構築すること");
+  assert.ok(
+    bf.allyWalls[1].hp > initialCenterHp || bf.allyWalls[1].reinforceLevel > initialCenterLevel,
+    "城壁を強化する係が既存壁を修理・強化すること"
+  );
+
+  // 2. 2段構え検証：敵中央壁が残っていれば壁に当たり、壁が崩れた左開口区画からは城本体へ直撃
+  const blockedShot: Projectile = {
+    id: "test_blocked",
+    kind: "ENEMY_SHOT",
+    x: bf.allyWalls[1].x,
+    y: ALLY_WALL_Y - 12,
+    vx: 0,
+    vy: 280,
+    z: 18,
+    vz: 80,
+    spec: physics.buildSpec("OPTIMAL", 0.72, 92, "MAKER", 1.0),
+    ageSec: 0,
+    maxAgeSec: 2,
+    crumbled: false,
+  };
+  const allyHpBefore = bf.allyCastle.hp;
+  const allyWallBefore = bf.allyWalls[1].hp;
+  ai.step(
+    stage,
+    bf.allyCastle,
+    bf.enemyCastle,
+    bf.allyWalls,
+    bf.enemyWalls,
+    bf.allies,
+    bf.enemies,
+    [blockedShot],
+    [],
+    { x: 0, y: 0 },
+    prng,
+    0.05
+  );
+  assert.ok(bf.allyWalls[1].hp < allyWallBefore, "壁が残っている区画は壁が受け止めること");
+  assert.equal(bf.allyCastle.hp, allyHpBefore, "壁が受け止めた弾は城本体を傷つけないこと");
+
+  // 開口区画（敵左壁 hp=0）から敵城へ直撃する弾
+  bf.enemyWalls[0].hp = 0;
+  const openShot: Projectile = {
+    id: "test_open",
+    kind: "ALLY_SHOT",
+    x: bf.enemyWalls[0].x,
+    y: ENEMY_WALL_Y + 6,
+    vx: 0,
+    vy: -400,
+    z: 18,
+    vz: 120,
+    spec: physics.buildSpec("OPTIMAL", 0.72, 92, "MAKER", 1.0),
+    ageSec: 0,
+    maxAgeSec: 2,
+    crumbled: false,
+  };
+  const openProjectiles = [openShot];
+  let dealt = 0;
+  for (let i = 0; i < 20; i++) {
+    const ev = ai.step(
+      stage,
+      bf.allyCastle,
+      bf.enemyCastle,
+      bf.allyWalls,
+      bf.enemyWalls,
+      bf.allies,
+      bf.enemies,
+      openProjectiles,
+      [],
+      { x: 0, y: 0 },
+      prng,
+      0.05
+    );
+    dealt += ev.enemyCastleDamageDealt;
+  }
+  assert.ok(dealt > 0 && bf.enemyCastle.hp < stage.castleMaxHp, "開口区画から城本体に実ダメージが入ること");
+  assert.ok(ENEMY_CASTLE_Y < ENEMY_WALL_Y, "敵城は敵城壁の背後にあること");
+
+  // 3. ViewModel の勝敗判定（敵城HP=0でVICTORY、自城HP=0でGAME_OVER）
+  const vmWin = new GameViewModel(repo);
+  vmWin.startStage("stage_1_standard", 501, {
+    castleMaxHp: 20,
+    enemyLogisticsInterval: 99,
+    teamSize: 4,
+  });
+  const winState = vmWin.getUiState();
+  winState.enemyWalls[0].hp = 0;
+  winState.enemyWalls[1].hp = 0;
+  winState.enemyWalls[2].hp = 0;
+  const winMaker = winState.allies.find((u) => u.role === "MAKER")!;
+  vmWin.scoopAt(400, WORK_AREA_BOUNDS.top + 40, 30);
+  vmWin.distributeToStorage(winMaker.id);
+  for (let i = 0; i < 160; i++) {
+    vmWin.tick(0.05);
+    if (vmWin.getUiState().phase === "VICTORY") break;
+  }
+  assert.equal(vmWin.getUiState().phase, "VICTORY", "相手城陥落で勝利になること");
+
+  const vmLose = new GameViewModel(repo);
+  vmLose.startStage("stage_1_standard", 502, {
+    castleMaxHp: 20,
+    enemyLogisticsInterval: 0.4,
+    teamSize: 4,
+  });
+  const loseState = vmLose.getUiState();
+  loseState.allyWalls[0].hp = 0;
+  loseState.allyWalls[1].hp = 0;
+  loseState.allyWalls[2].hp = 0;
+  for (let i = 0; i < 240; i++) {
+    vmLose.tick(0.05);
+    if (vmLose.getUiState().phase === "GAME_OVER") break;
+  }
+  assert.equal(vmLose.getUiState().phase, "GAME_OVER", "自軍城陥落で敗北になること");
+  assert.equal(vmLose.getUiState().gameOverReason, "ALLY_CASTLE_FELL");
 });

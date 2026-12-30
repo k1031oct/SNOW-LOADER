@@ -31,14 +31,26 @@ export class SoundSynthesizer {
       case "SCOOP":
         this.playNoiseBurst(now, 0.06, 1200, 0.08);
         break;
-      case "COMPRESS_TICK":
-        this.playTone(now, "triangle", 260, 340, 0.05, 0.06);
+      case "DISTRIBUTE":
+        this.playTone(now, "sine", 340, 620, 0.1, 0.09);
         break;
-      case "ICE_WARNING":
-        this.playTone(now, "sawtooth", 880, 620, 0.18, 0.14);
+      case "RUB":
+        this.playNoiseBurst(now, 0.07, 1900, 0.07);
+        this.playTone(now, "triangle", 280, 390, 0.05, 0.04);
         break;
-      case "TOSS":
-        this.playTone(now, "sine", 320, 680, 0.12, 0.1);
+      case "FAN":
+        this.playNoiseBurst(now, 0.12, 620, 0.09);
+        break;
+      case "MELT":
+        this.playTone(now, "sine", 540, 360, 0.18, 0.11);
+        break;
+      case "FREEZE":
+        this.playTone(now, "triangle", 820, 1420, 0.14, 0.12);
+        this.playTone(now + 0.09, "sine", 1180, 1680, 0.18, 0.1);
+        break;
+      case "CASTLE_HIT":
+        this.playTone(now, "sawtooth", 140, 72, 0.18, 0.14);
+        this.playNoiseBurst(now, 0.12, 480, 0.12);
         break;
       case "HIT":
         this.playNoiseBurst(now, 0.08, 700, 0.12);
@@ -53,16 +65,17 @@ export class SoundSynthesizer {
       case "WALL_BLOCK":
         this.playTone(now, "square", 180, 120, 0.08, 0.09);
         break;
-      case "BUILD":
-        this.playTone(now, "triangle", 380, 580, 0.12, 0.12);
-        break;
-      case "FOUL_WHISTLE":
-        this.playTone(now, "square", 1450, 1420, 0.45, 0.15);
+      case "WALL_BUILD":
+        this.playTone(now, "triangle", 360, 560, 0.14, 0.11);
         break;
       case "VICTORY":
         this.playTone(now, "triangle", 523, 523, 0.12, 0.12);
         this.playTone(now + 0.13, "triangle", 659, 659, 0.12, 0.12);
         this.playTone(now + 0.26, "triangle", 784, 1046, 0.28, 0.14);
+        break;
+      case "DEFEAT":
+        this.playTone(now, "sawtooth", 290, 210, 0.2, 0.12);
+        this.playTone(now + 0.18, "sawtooth", 210, 130, 0.35, 0.13);
         break;
     }
   }

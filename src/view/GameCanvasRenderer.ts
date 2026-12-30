@@ -1,14 +1,27 @@
-import { SnowPhysicsEngine } from "../model/SnowPhysicsEngine.js";
-import { GRID_COLS, GRID_ROWS, WORK_AREA_BOUNDS } from "../model/SpacePacketEngine.js";
 import {
+  getRoleShortLabel,
+} from "../model/FrontlineAIController.js";
+import { SnowPhysicsEngine } from "../model/SnowPhysicsEngine.js";
+import {
+  getStorageSlotBounds,
+  GRID_COLS,
+  GRID_ROWS,
+  hitTestStorageSlot,
+  STORAGE_STRIP_BOUNDS,
+  WORK_AREA_BOUNDS,
+} from "../model/SpacePacketEngine.js";
+import {
+  CastleWallSection,
   CombatUnit,
-  Facility,
   GameUiState,
   Projectile,
   SnowballPhase,
-  SnowWall,
+  SnowCastle,
+  StorageMoistureState,
   Vec2,
+  VisualEffect,
 } from "../model/types.js";
+import { FRONT_HEIGHT, phaseTint, sceneRandom, SnowScenery } from "./SnowScenery.js";
 
 export const CANVAS_WIDTH = 1000;
 export const CANVAS_HEIGHT = 640;
@@ -22,13 +35,19 @@ export interface PointerOverlayState {
 }
 
 /**
- * 2層構造HTML5 Canvasレンダラー
- * - 上半分（奥）: 前線AI対戦エリア（敵AI vs 味方AI・雪壁・弾道・吹雪）
- * - 下半分（手前）: プレイヤー作業エリア（空間パケットグリッド・設備・手元圧縮ゲージ）
+ * 2層構造HTML5 Canvasレンダラー（パワーディフェンス版）
+ * - 上半分（奥）: 敵の雪の城・敵城壁3区画・敵/味方役割クラスメイト・自軍城壁3区画・自軍の雪の城
+ * - 下半分（手前）: 上段＝個人保管場所（4枠/5枠・貯蔵量/温度/状態）、下段＝雪かき空間パケットグリッド（8×3）
  */
 export class GameCanvasRenderer {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly snowFlakes: Array<{ x: number; y: number; r: number; speed: number }> = [];
+  private readonly scale: number;
+  private readonly scenery: SnowScenery;
+  private readonly previewPhysics = new SnowPhysicsEngine();
+  private clock = 0;
+  private frameDt = 0;
+  private readonly driftOffset = [0, 0];
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     const ctx = canvas.getContext("2d");
@@ -36,10 +55,12 @@ export class GameCanvasRenderer {
       throw new Error("2D Canvas コンテキストの取得に失敗しました。");
     }
     this.ctx = ctx;
-    this.canvas.width = CANVAS_WIDTH;
-    this.canvas.height = CANVAS_HEIGHT;
+    this.scale = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    this.canvas.width = Math.round(CANVAS_WIDTH * this.scale);
+    this.canvas.height = Math.round(CANVAS_HEIGHT * this.scale);
+    this.scenery = new SnowScenery(this.scale);
 
-    for (let i = 0; i < 65; i++) {
+    for (let i = 0; i < 150; i++) {
       this.snowFlakes.push({
         x: Math.random() * CANVAS_WIDTH,
         y: Math.random() * CANVAS_HEIGHT,
@@ -52,343 +73,560 @@ export class GameCanvasRenderer {
   /** 最新の GameUiState とポインタ状態を描画する */
   public render(state: GameUiState, pointer: PointerOverlayState, dt: number): void {
     const ctx = this.ctx;
-    ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    this.clock += dt;
+    this.frameDt = dt;
+    ctx.setTransform(this.scale, 0, 0, this.scale, 0, 0);
 
-    // 1. 奥エリア（冬の校庭・前線バトルフィールド）
+    // 1. 奥エリア（冬の校庭背景・吹雪煙）
     this.drawFrontlineBackground(state);
 
-    // 2. 雪壁（バリケード）
-    for (const wall of state.walls) {
-      this.drawSnowWall(wall);
+    // 2. 両陣営の雪の城（本丸）
+    this.drawCastle(state.enemyCastle, true);
+    this.drawCastle(state.allyCastle, false);
+
+    // 3. 両陣営前面の城壁3区画（2段構え）
+    for (const wall of state.enemyWalls) {
+      this.drawCastleWallSection(wall);
+    }
+    for (const wall of state.allyWalls) {
+      this.drawCastleWallSection(wall);
     }
 
-    // 3. 敵・味方AIユニット
+    // 4. 役割分担クラスメイト（敵・味方）
     for (const enemy of state.enemies) {
-      if (enemy.hp > 0) this.drawUnit(enemy);
+      this.drawUnit(enemy);
     }
     for (const ally of state.allies) {
-      if (ally.hp > 0 && !ally.isFouledOut) this.drawUnit(ally);
+      this.drawUnit(ally);
     }
 
-    // 4. 手前エリア（プレイヤー作業エリア：空間パケットグリッド）
-    this.drawWorkAreaGrid(state);
+    // 5. 手前エリア（土手・個人保管場所4/5枠・下段雪グリッド）
+    this.drawWorkAreaBase(state, dt);
+    this.drawStorageStrip(state, pointer);
+    this.drawSnowGrid(state);
 
-    // 5. 自動化クラフト設備
-    for (const facility of state.facilities) {
-      this.drawFacility(facility);
-    }
-
-    // 6. 飛翔中の雪玉（トス＆前線弾）
+    // 6. 飛翔中の雪玉（パス弾＆投げ合い弾）
     for (const p of state.projectiles) {
       this.drawProjectile(p);
     }
 
     // 7. 演出エフェクト
     for (const fx of state.effects) {
+      this.drawSnowBurst(fx);
+    }
+    for (const fx of state.effects) {
       const alpha = Math.max(0, 1 - fx.ageSec / fx.maxAgeSec);
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.font = "bold 15px 'Segoe UI', 'Meiryo', sans-serif";
+      ctx.font = "bold 14px 'Segoe UI', 'Meiryo', sans-serif";
       ctx.textAlign = "center";
       ctx.fillStyle = "#0f172a";
-      ctx.fillText(fx.label ?? "", fx.x + 1, fx.y - fx.ageSec * 28 + 1);
+      ctx.fillText(fx.label ?? "", fx.x + 1, fx.y - fx.ageSec * 24 + 1);
       ctx.fillStyle = fx.color;
-      ctx.fillText(fx.label ?? "", fx.x, fx.y - fx.ageSec * 28);
+      ctx.fillText(fx.label ?? "", fx.x, fx.y - fx.ageSec * 24);
       ctx.restore();
     }
 
-    // 8. プレイヤー手元の雪玉＆熱圧縮・相転移ゲージ
+    // 8. 運搬雪・操作ガイド
     if (state.phase === "PLAYING") {
-      this.drawCraftingHudOnCanvas(state, pointer);
-      this.drawPlacementPreview(state, pointer);
+      this.drawCarrierAndToolGuide(state, pointer);
     }
 
-    // 9. 吹雪オーバーレイ＆風向ベクトル表示
+    // 9. 吹雪オーバーレイ
     this.drawBlizzardOverlay(state.packets.globalWind, state.packets.blizzardIntensity, dt);
   }
 
   private drawFrontlineBackground(state: GameUiState): void {
     const ctx = this.ctx;
-    // 空と雪原のグラデーション（雪質で雰囲気を変化）
-    const grad = ctx.createLinearGradient(0, 0, 0, 345);
-    if (state.stage.snowKind === "POWDER") {
-      grad.addColorStop(0, "#1e3a5f");
-      grad.addColorStop(0.32, "#64748b");
-      grad.addColorStop(1, "#cbd5e1");
-    } else if (state.stage.snowKind === "WET") {
-      grad.addColorStop(0, "#38bdf8");
-      grad.addColorStop(0.32, "#bae6fd");
-      grad.addColorStop(1, "#e2e8f0");
-    } else {
-      grad.addColorStop(0, "#334155");
-      grad.addColorStop(0.3, "#94a3b8");
-      grad.addColorStop(1, "#e2e8f0");
-    }
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, CANVAS_WIDTH, 345);
+    ctx.drawImage(this.scenery.front(state.stage.snowKind), 0, 0, CANVAS_WIDTH, FRONT_HEIGHT);
 
-    // 校舎シルエット（シュール学園・冬の校庭）
-    ctx.fillStyle = "rgba(30, 41, 59, 0.42)";
-    ctx.fillRect(180, 12, 640, 44);
-    ctx.fillStyle = "rgba(241, 245, 249, 0.55)";
-    for (let x = 205; x < 790; x += 48) {
-      ctx.fillRect(x, 22, 26, 16);
-    }
-
-    // センターライン（敵陣と味方陣の境界）
+    // 地面を這う雪煙（風向きと吹雪の強さに連動）
+    const { globalWind, blizzardIntensity } = state.packets;
     ctx.save();
-    ctx.strokeStyle = "rgba(51, 65, 85, 0.25)";
-    ctx.setLineDash([10, 8]);
-    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(40, 185);
-    ctx.lineTo(960, 185);
-    ctx.stroke();
+    ctx.rect(0, 40, CANVAS_WIDTH, 292);
+    ctx.clip();
+    for (let layer = 0; layer < 2; layer++) {
+      const w = 1100 + layer * 500;
+      const speed = globalWind.x * (0.5 + layer * 0.55);
+      this.driftOffset[layer] = (((this.driftOffset[layer] + speed * this.frameDt) % w) + w) % w;
+      ctx.globalAlpha = blizzardIntensity * (0.38 - layer * 0.1);
+      const x = this.driftOffset[layer];
+      ctx.drawImage(this.scenery.drift, x, 44 + layer * 90, w, 190);
+      ctx.drawImage(this.scenery.drift, x - w, 44 + layer * 90, w, 190);
+    }
     ctx.restore();
 
-    // エリアラベル
-    ctx.fillStyle = "rgba(15, 23, 42, 0.55)";
     ctx.font = "bold 12px 'Segoe UI', 'Meiryo', sans-serif";
     ctx.textAlign = "left";
-    ctx.fillText("▼ 前線エリア（奥）：味方AI vs 敵AI 自動雪合戦", 18, 22);
-
-    // 2層境界（陣地フェンス）
-    ctx.fillStyle = "#334155";
-    ctx.fillRect(0, 338, CANVAS_WIDTH, 10);
-    ctx.fillStyle = "#f8fafc";
-    ctx.fillRect(0, 341, CANVAS_WIDTH, 3);
-  }
-
-  private drawWorkAreaGrid(state: GameUiState): void {
-    const ctx = this.ctx;
-    ctx.fillStyle = "#0f172a";
-    ctx.fillRect(0, 348, CANVAS_WIDTH, CANVAS_HEIGHT - 348);
-
-    const areaW = WORK_AREA_BOUNDS.right - WORK_AREA_BOUNDS.left;
-    const areaH = WORK_AREA_BOUNDS.bottom - WORK_AREA_BOUNDS.top;
-    const cellW = areaW / GRID_COLS;
-    const cellH = areaH / GRID_ROWS;
-
-    for (const cell of state.packets.cells) {
-      const x = WORK_AREA_BOUNDS.left + cell.col * cellW;
-      const y = WORK_AREA_BOUNDS.top + cell.row * cellH;
-
-      // 雪量と温度に応じたセル背景色
-      const depthRatio = Math.max(0.08, cell.snowDepth / 100);
-      let r = 226;
-      let g = 238;
-      let b = 250;
-      if (cell.temperatureC <= -3.5 || cell.humidity <= 0.42) {
-        // パウダースノー（青白くサラサラ）
-        r = 195;
-        g = 226;
-        b = 255;
-      } else if (cell.temperatureC >= 0.8 || cell.humidity >= 0.72) {
-        // ベチャ雪（ややグレー・水気あり）
-        r = 212;
-        g = 224;
-        b = 232;
-      }
-
-      ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${0.22 + depthRatio * 0.72})`;
-      ctx.fillRect(x + 2, y + 2, cellW - 4, cellH - 4);
-
-      // ストーブ暖気 / 扇風機冷気の視覚オーバーレイ
-      if (cell.tempModifier > 1.2) {
-        ctx.fillStyle = `rgba(251, 146, 60, ${Math.min(0.32, cell.tempModifier * 0.04)})`;
-        ctx.fillRect(x + 2, y + 2, cellW - 4, cellH - 4);
-      } else if (cell.tempModifier < -1.0) {
-        ctx.fillStyle = `rgba(56, 189, 248, ${Math.min(0.32, Math.abs(cell.tempModifier) * 0.06)})`;
-        ctx.fillRect(x + 2, y + 2, cellW - 4, cellH - 4);
-      }
-
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
-      ctx.lineWidth = 1;
-      ctx.strokeRect(x + 2, y + 2, cellW - 4, cellH - 4);
-
-      // セル情報（積雪量・気温・湿度）
-      ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
-      ctx.font = "11px 'Segoe UI', monospace";
-      ctx.textAlign = "left";
-      ctx.fillText(`雪 ${Math.round(cell.snowDepth)}%`, x + 8, y + 18);
-      ctx.fillText(
-        `${cell.temperatureC.toFixed(1)}℃ / ${Math.round(cell.humidity * 100)}%`,
-        x + 8,
-        y + cellH - 8
-      );
-    }
-
-    ctx.fillStyle = "#94a3b8";
-    ctx.font = "bold 12px 'Segoe UI', 'Meiryo', sans-serif";
-    ctx.textAlign = "left";
-    ctx.fillText(
-      "▲ プレイヤー作業エリア（手前）：ドラッグで雪かき → 長押しで圧縮 → 上へフリックで味方へトス",
-      42,
-      633
+    this.outlinedText(
+      `▼ クラス対抗戦：${state.enemyCastle.className}（奥） vs ${state.allyCastle.className}（手前）［${state.teamSize}人版］`,
+      16,
+      20
     );
   }
 
+  /** 両陣営の雪の城（本丸）を描画する */
+  private drawCastle(castle: SnowCastle, isEnemy: boolean): void {
+    const ctx = this.ctx;
+    const hpRatio = Math.max(0, castle.hp / Math.max(1, castle.maxHp));
+    const left = castle.x - castle.width * 0.5;
+    const h = isEnemy ? 34 : 28;
+    const top = castle.y - h * 0.5;
+    const accent = isEnemy ? "#ef4444" : "#2563eb";
+    const accentLight = isEnemy ? "#fca5a5" : "#93c5fd";
+
+    ctx.save();
+
+    // 地面の影
+    ctx.fillStyle = "rgba(18, 28, 52, 0.28)";
+    ctx.beginPath();
+    ctx.roundRect(left + 4, top + 6, castle.width, h, 8);
+    ctx.fill();
+
+    // 雪ブロック城砦の本体
+    const bodyGrad = ctx.createLinearGradient(0, top, 0, top + h);
+    bodyGrad.addColorStop(0, hpRatio > 0.3 ? "#ffffff" : "#cbd5e1");
+    bodyGrad.addColorStop(1, isEnemy ? "#c8d0e0" : "#bfd3ea");
+    ctx.fillStyle = bodyGrad;
+    ctx.beginPath();
+    ctx.roundRect(left, top, castle.width, h, 7);
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    // 胸壁の凸凹と天守
+    const towerCount = 5;
+    for (let i = 0; i < towerCount; i++) {
+      const tx = left + 48 + i * ((castle.width - 96) / (towerCount - 1));
+      ctx.fillStyle = "#f8fafc";
+      ctx.strokeStyle = "rgba(71, 85, 105, 0.55)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(tx - 18, top - 6, 36, 12, 3);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // クラス旗と城名
+    const flagX = castle.x - 135;
+    ctx.strokeStyle = "#334155";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(flagX, top - 16);
+    ctx.lineTo(flagX, top + 8);
+    ctx.stroke();
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.roundRect(flagX, top - 16, 74, 16, 3);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 11px 'Segoe UI', 'Meiryo', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(castle.className, flagX + 37, top - 4);
+
+    // 城HPバー（中央）
+    const barW = 240;
+    const barH = 11;
+    const barX = castle.x - barW * 0.5 + 36;
+    const barY = castle.y - barH * 0.5;
+    ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+    ctx.beginPath();
+    ctx.roundRect(barX, barY, barW, barH, 4);
+    ctx.fill();
+    ctx.fillStyle = hpRatio > 0.45 ? (isEnemy ? "#f97316" : "#22c55e") : "#ef4444";
+    ctx.beginPath();
+    ctx.roundRect(barX + 1, barY + 1, Math.max(0, (barW - 2) * hpRatio), barH - 2, 3);
+    ctx.fill();
+    ctx.strokeStyle = accentLight;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(barX, barY, barW, barH);
+
+    ctx.font = "bold 10px 'Segoe UI', monospace";
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(
+      `城耐久 ${Math.ceil(castle.hp)} / ${castle.maxHp}`,
+      barX + barW * 0.5,
+      barY + 9
+    );
+
+    ctx.restore();
+  }
+
+  /** 前面3区画の城壁を描画する（崩落時は開口表示） */
+  private drawCastleWallSection(wall: CastleWallSection): void {
+    const ctx = this.ctx;
+    const isAlive = wall.hp > 0;
+    const slotName = wall.slotIndex === 0 ? "左" : wall.slotIndex === 1 ? "中" : "右";
+    ctx.save();
+
+    if (!isAlive) {
+      // 未構築／崩落した開口区画
+      ctx.strokeStyle =
+        wall.team === "ALLY" ? "rgba(239, 68, 68, 0.65)" : "rgba(56, 189, 248, 0.6)";
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([6, 4]);
+      ctx.fillStyle =
+        wall.team === "ALLY" ? "rgba(239, 68, 68, 0.1)" : "rgba(56, 189, 248, 0.08)";
+      ctx.beginPath();
+      ctx.roundRect(wall.x - wall.width * 0.5, wall.y - 11, wall.width, 22, 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = "bold 10px 'Segoe UI', 'Meiryo', sans-serif";
+      ctx.textAlign = "center";
+      this.outlinedText(
+        `${slotName}区画：開口（城へ直撃）`,
+        wall.x,
+        wall.y + 4,
+        wall.team === "ALLY" ? "#b91c1c" : "#0369a1"
+      );
+      ctx.restore();
+      return;
+    }
+
+    const hpRatio = Math.max(0, wall.hp / Math.max(1, wall.maxHp));
+    const damage = hpRatio > 0.66 ? 0 : hpRatio > 0.33 ? 1 : 2;
+    ctx.fillStyle = "rgba(34, 52, 96, 0.28)";
+    ctx.beginPath();
+    ctx.ellipse(wall.x + 4, wall.y + 11, wall.width * 0.52, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.drawImage(
+      this.scenery.wall(damage),
+      wall.x - wall.width * 0.52,
+      wall.y - 22,
+      wall.width * 1.04,
+      36
+    );
+
+    // 強化レベルに応じた光枠
+    if (wall.reinforceLevel > 0) {
+      ctx.strokeStyle =
+        wall.reinforceLevel >= 3
+          ? "#facc15"
+          : wall.reinforceLevel === 2
+            ? "#818cf8"
+            : "#38bdf8";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(wall.x - wall.width * 0.48, wall.y - 12, wall.width * 0.96, 22, 4);
+      ctx.stroke();
+    }
+
+    // 耐久バー＋強化レベル表示
+    const barW = 128;
+    ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+    ctx.fillRect(wall.x - barW * 0.5, wall.y + 8, barW, 5);
+    ctx.fillStyle = wall.team === "ALLY" ? "#0ea5e9" : "#f97316";
+    ctx.fillRect(wall.x - barW * 0.5, wall.y + 8, barW * hpRatio, 5);
+
+    ctx.font = "bold 10px 'Segoe UI', monospace";
+    ctx.textAlign = "center";
+    this.outlinedText(
+      `${slotName}Lv.${wall.reinforceLevel} ${Math.ceil(wall.hp)}/${wall.maxHp}`,
+      wall.x,
+      wall.y + 2,
+      "#0f172a"
+    );
+
+    ctx.restore();
+  }
+
+  /** 役割分担クラスメイトを描画する */
   private drawUnit(unit: CombatUnit): void {
     const ctx = this.ctx;
+    const isDown = unit.downSec > 0;
     ctx.save();
 
     // 足元の影
-    ctx.fillStyle = "rgba(15, 23, 42, 0.2)";
+    ctx.fillStyle = "rgba(24, 38, 72, 0.34)";
     ctx.beginPath();
-    ctx.ellipse(unit.x, unit.y + 16, 18, 7, 0, 0, Math.PI * 2);
+    ctx.ellipse(unit.x + 1, unit.y + 13, 13, 4.2, 0, 0, Math.PI * 2);
     ctx.fill();
 
     // ボディ
+    ctx.globalAlpha = isDown ? 0.45 : 1;
     ctx.fillStyle = unit.stunSec > 0 ? "#fbbf24" : unit.accentColor;
     ctx.beginPath();
-    ctx.arc(unit.x, unit.y, 16, 0, Math.PI * 2);
+    ctx.arc(unit.x, unit.y, 13.5, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 2.5;
+    ctx.drawImage(this.scenery.roundShade, unit.x - 13.5, unit.y - 13.5, 27, 27);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+    ctx.lineWidth = 1.5;
     ctx.stroke();
 
     // 顔アイコン風
     ctx.fillStyle = "#ffffff";
     ctx.beginPath();
-    ctx.arc(unit.x - 5, unit.y - 3, 2.3, 0, Math.PI * 2);
-    ctx.arc(unit.x + 5, unit.y - 3, 2.3, 0, Math.PI * 2);
+    ctx.arc(unit.x - 4, unit.y - 2.5, 2.0, 0, Math.PI * 2);
+    ctx.arc(unit.x + 4, unit.y - 2.5, 2.0, 0, Math.PI * 2);
     ctx.fill();
 
-    // 名前
-    ctx.fillStyle = "#0f172a";
-    ctx.font = "bold 11px 'Segoe UI', 'Meiryo', sans-serif";
+    ctx.globalAlpha = 1;
+
+    // 名前・役割短縮バッジ
+    ctx.font = "bold 10px 'Segoe UI', 'Meiryo', sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(unit.name, unit.x, unit.y + 31);
+    const label = isDown
+      ? `${unit.name}(${unit.downSec.toFixed(0)}s)`
+      : `${unit.name}[${getRoleShortLabel(unit.role)}]`;
+    this.outlinedText(label, unit.x, unit.y + 24);
 
     // HPバー
-    const barW = 44;
-    const hpRatio = Math.max(0, unit.hp / unit.maxHp);
-    ctx.fillStyle = "rgba(15, 23, 42, 0.55)";
-    ctx.fillRect(unit.x - barW / 2, unit.y - 28, barW, 6);
+    const barW = 38;
+    const hpRatio = Math.max(0, unit.hp / Math.max(1, unit.maxHp));
+    ctx.fillStyle = "rgba(15, 23, 42, 0.6)";
+    ctx.fillRect(unit.x - barW * 0.5, unit.y - 22, barW, 4.5);
     ctx.fillStyle = unit.team === "ALLY" ? "#22c55e" : "#ef4444";
-    ctx.fillRect(unit.x - barW / 2, unit.y - 28, barW * hpRatio, 6);
+    ctx.fillRect(unit.x - barW * 0.5, unit.y - 22, barW * hpRatio, 4.5);
 
-    // 味方ユニットの装填済み雪玉キュー表示
-    if (unit.team === "ALLY") {
-      const startX = unit.x - ((unit.ammoQueue.length - 1) * 10) / 2;
+    // 作業係（作る・壁作り・壁強化）の作業進捗バー
+    if (unit.role !== "THROWER" && unit.workProgress > 0.01 && !isDown) {
+      ctx.fillStyle = "rgba(15, 23, 42, 0.65)";
+      ctx.fillRect(unit.x - barW * 0.5, unit.y - 29, barW, 4.5);
+      ctx.fillStyle = "#facc15";
+      ctx.fillRect(unit.x - barW * 0.5, unit.y - 29, barW * Math.min(1, unit.workProgress), 4.5);
+    }
+
+    // 投げる係の装填済み雪玉キュー
+    if (unit.role === "THROWER" && !isDown) {
+      const startX = unit.x - ((unit.ammoQueue.length - 1) * 9) * 0.5;
       unit.ammoQueue.forEach((ball, idx) => {
-        ctx.fillStyle = phaseToColor(ball.phase);
+        const bx = startX + idx * 9;
+        ctx.drawImage(this.scenery.ball(ball.phase, unit.team === "ENEMY"), bx - 4, unit.y - 34, 8, 8);
         ctx.beginPath();
-        ctx.arc(startX + idx * 10, unit.y - 38, 4.2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = "#0f172a";
-        ctx.lineWidth = 1;
+        ctx.arc(bx, unit.y - 30, 4, 0, Math.PI * 2);
+        ctx.strokeStyle = phaseTint(ball.phase);
+        ctx.lineWidth = 1.4;
         ctx.stroke();
       });
-      if (unit.ammoQueue.length === 0) {
-        ctx.fillStyle = "#f97316";
-        ctx.font = "bold 10px 'Segoe UI', 'Meiryo', sans-serif";
-        ctx.fillText("玉切れ!", unit.x, unit.y - 35);
+      if (unit.ammoQueue.length === 0 && unit.team === "ALLY") {
+        ctx.font = "bold 9px 'Segoe UI', 'Meiryo', sans-serif";
+        this.outlinedText("弾待ち", unit.x, unit.y - 27, "#b45309");
       }
     }
 
     ctx.restore();
   }
 
-  private drawSnowWall(wall: SnowWall): void {
-    const ctx = this.ctx;
-    const hpRatio = wall.hp / wall.maxHp;
-    const drawY = wall.y - 54;
-    ctx.save();
-    ctx.fillStyle = "#f8fafc";
-    ctx.strokeStyle = "#38bdf8";
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.roundRect(wall.x - wall.width / 2, drawY - 12, wall.width, 22, 10);
-    ctx.fill();
-    ctx.stroke();
+  private drawWorkAreaBase(state: GameUiState, dt: number): void {
+    this.ctx.drawImage(
+      this.scenery.work(state.packets, dt),
+      0,
+      FRONT_HEIGHT,
+      CANVAS_WIDTH,
+      CANVAS_HEIGHT - FRONT_HEIGHT
+    );
+  }
 
-    // 耐久バー
-    ctx.fillStyle = "rgba(15, 23, 42, 0.45)";
-    ctx.fillRect(wall.x - 32, drawY + 13, 64, 4);
-    ctx.fillStyle = "#0ea5e9";
-    ctx.fillRect(wall.x - 32, drawY + 13, 64 * hpRatio, 4);
+  /** 手前上段: クラスメイトひとりひとりの雪保管場所スロット（4枠/5枠） */
+  private drawStorageStrip(state: GameUiState, pointer: PointerOverlayState): void {
+    const ctx = this.ctx;
+    const hoveredSlot = hitTestStorageSlot(pointer.x, pointer.y, state.teamSize);
+
+    ctx.save();
+    for (const unit of state.allies) {
+      const b = getStorageSlotBounds(unit.slotOrder, state.teamSize);
+      const s = unit.storage;
+      const isHovered = hoveredSlot === unit.slotOrder;
+      const stateColor = moistureStateColor(s.moistureState);
+
+      // 背景カード
+      ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
+      ctx.beginPath();
+      ctx.roundRect(b.left, b.top, b.width, b.height, 8);
+      ctx.fill();
+
+      // 枠線（操作ツールに応じたハイライト）
+      let borderColor = stateColor;
+      let borderWidth = 2;
+      if (isHovered && state.phase === "PLAYING") {
+        borderWidth = 3;
+        if (state.selectedTool === "RUB_WARM") borderColor = "#fb923c";
+        else if (state.selectedTool === "FAN_COOL") borderColor = "#38bdf8";
+        else if (state.carrier.hasSnow) borderColor = "#22c55e";
+      } else if (state.selectedTool === "SCOOP_AND_DISTRIBUTE" && state.carrier.hasSnow) {
+        borderColor = "#38bdf8";
+      }
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = borderWidth;
+      ctx.stroke();
+
+      // 1行目: 名前＋役割短縮バッジ
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "bold 12px 'Segoe UI', 'Meiryo', sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText(`${unit.name}`, b.left + 8, b.top + 17);
+
+      ctx.fillStyle = unit.accentColor;
+      ctx.font = "bold 10px 'Segoe UI', 'Meiryo', sans-serif";
+      ctx.textAlign = "right";
+      ctx.fillText(getRoleShortLabel(unit.role), b.left + b.width - 8, b.top + 16);
+
+      // 2行目: 貯蔵量バー
+      const barX = b.left + 8;
+      const barY = b.top + 24;
+      const barW = b.width - 16;
+      const fillRatio = Math.max(0, Math.min(1, s.snowAmount / Math.max(1, s.maxCapacity)));
+      ctx.fillStyle = "#1e293b";
+      ctx.fillRect(barX, barY, barW, 12);
+      ctx.fillStyle = s.moistureState === "FROZEN_ICE" ? "#67e8f9" : s.moistureState === "MELTED" ? "#60a5fa" : "#e2e8f0";
+      ctx.fillRect(barX, barY, barW * fillRatio, 12);
+      ctx.fillStyle = "#0f172a";
+      ctx.font = "bold 10px 'Segoe UI', monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(`雪 ${Math.round(s.snowAmount)}/${s.maxCapacity}`, barX + barW * 0.5, barY + 10);
+
+      // 3行目: 温度＋水分状態バッジ
+      ctx.font = "bold 11px 'Segoe UI', monospace";
+      ctx.textAlign = "left";
+      ctx.fillStyle = s.temperatureC >= 1.6 ? "#fb923c" : s.temperatureC <= -1.0 ? "#7dd3fc" : "#a7f3d0";
+      ctx.fillText(`${s.temperatureC.toFixed(1)}℃`, b.left + 8, b.top + 53);
+
+      ctx.font = "bold 10px 'Segoe UI', 'Meiryo', sans-serif";
+      ctx.textAlign = "right";
+      ctx.fillStyle = stateColor;
+      ctx.fillText(moistureStateLabel(s.moistureState, s.hasMelted), b.left + b.width - 8, b.top + 53);
+
+      // 4行目: 補足（作る係は次玉の予測相／他役割は役割状態 or 溶け履歴）
+      ctx.font = "10px 'Segoe UI', 'Meiryo', sans-serif";
+      ctx.textAlign = "left";
+      if (unit.role === "MAKER") {
+        if (s.snowAmount >= 18) {
+          const ev = this.previewPhysics.evaluateStorageSnowball(s);
+          ctx.fillStyle = phaseTint(ev.phase);
+          ctx.fillText(`次玉: ${phaseLabel(ev.phase)} (${ev.qualityScore})`, b.left + 8, b.top + 71);
+        } else {
+          ctx.fillStyle = "#94a3b8";
+          ctx.fillText("雪18以上で玉づくり", b.left + 8, b.top + 71);
+        }
+      } else if (unit.role === "THROWER") {
+        ctx.fillStyle = "#cbd5e1";
+        ctx.fillText(`装填: ${unit.ammoQueue.length}/6`, b.left + 8, b.top + 71);
+      } else {
+        ctx.fillStyle = s.hasMelted ? "#fca5a5" : "#94a3b8";
+        ctx.fillText(
+          s.hasMelted ? "溶け履歴あり(-1℃で氷化)" : `摩擦熱 U:${s.vibrationEnergy.toFixed(1)}`,
+          b.left + 8,
+          b.top + 71
+        );
+      }
+    }
     ctx.restore();
   }
 
-  private drawFacility(f: Facility): void {
+  /** 手前下段: 雪かき空間パケットグリッド（8×3） */
+  private drawSnowGrid(state: GameUiState): void {
+    const ctx = this.ctx;
+    const areaW = WORK_AREA_BOUNDS.right - WORK_AREA_BOUNDS.left;
+    const areaH = WORK_AREA_BOUNDS.bottom - WORK_AREA_BOUNDS.top;
+    const cellW = areaW / GRID_COLS;
+    const cellH = areaH / GRID_ROWS;
+
+    ctx.beginPath();
+    for (let c = 0; c <= GRID_COLS; c++) {
+      ctx.moveTo(WORK_AREA_BOUNDS.left + c * cellW, WORK_AREA_BOUNDS.top);
+      ctx.lineTo(WORK_AREA_BOUNDS.left + c * cellW, WORK_AREA_BOUNDS.bottom);
+    }
+    for (let r = 0; r <= GRID_ROWS; r++) {
+      ctx.moveTo(WORK_AREA_BOUNDS.left, WORK_AREA_BOUNDS.top + r * cellH);
+      ctx.lineTo(WORK_AREA_BOUNDS.right, WORK_AREA_BOUNDS.top + r * cellH);
+    }
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.5)";
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(51, 74, 116, 0.45)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    for (const cell of state.packets.cells) {
+      const x = WORK_AREA_BOUNDS.left + cell.col * cellW;
+      const y = WORK_AREA_BOUNDS.top + cell.row * cellH;
+      const bare = cell.snowDepth < 48;
+      ctx.lineJoin = "round";
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = bare ? "rgba(15, 23, 42, 0.72)" : "rgba(248, 250, 252, 0.7)";
+      ctx.fillStyle = bare ? "#f1f5f9" : "rgba(15, 23, 42, 0.86)";
+      ctx.font = "10px 'Segoe UI', monospace";
+      ctx.textAlign = "left";
+      ctx.strokeText(`雪 ${Math.round(cell.snowDepth)}%`, x + 7, y + 15);
+      ctx.fillText(`雪 ${Math.round(cell.snowDepth)}%`, x + 7, y + 15);
+      ctx.strokeText(
+        `${cell.temperatureC.toFixed(1)}℃/${Math.round(cell.humidity * 100)}%`,
+        x + 7,
+        y + cellH - 6
+      );
+      ctx.fillText(
+        `${cell.temperatureC.toFixed(1)}℃/${Math.round(cell.humidity * 100)}%`,
+        x + 7,
+        y + cellH - 6
+      );
+    }
+
+    ctx.font = "bold 11px 'Segoe UI', 'Meiryo', sans-serif";
+    ctx.textAlign = "left";
+    this.outlinedText(
+      "▲ 雪かきグリッド（下段）で収集 → 個人保管場所（上段）へ配布 → [2]擦って温める/溶かす・[3]うちわで冷ます/凍らせる",
+      42,
+      633
+    );
+  }
+
+  /** 運搬中の雪とポインタガイド線を描画する */
+  private drawCarrierAndToolGuide(state: GameUiState, pointer: PointerOverlayState): void {
     const ctx = this.ctx;
     ctx.save();
 
-    if (f.kind === "STOVE") {
-      // 暖気範囲リング
-      ctx.strokeStyle = "rgba(249, 115, 22, 0.45)";
-      ctx.lineWidth = 1.5;
+    if (state.selectedTool === "SCOOP_AND_DISTRIBUTE" && state.carrier.hasSnow) {
+      // ポインタ追従ミニバッジ
+      const bx = Math.min(CANVAS_WIDTH - 130, Math.max(12, pointer.x + 14));
+      const by = Math.min(CANVAS_HEIGHT - 36, Math.max(350, pointer.y - 26));
+      ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
       ctx.beginPath();
-      ctx.arc(f.x, f.y, 130, 0, Math.PI * 2);
-      ctx.stroke();
-
-      ctx.fillStyle = "#ea580c";
-      ctx.beginPath();
-      ctx.arc(f.x, f.y, 18, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#fef08a";
-      ctx.font = "bold 11px 'Segoe UI', 'Meiryo', sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("ストーブ", f.x, f.y + 4);
-    } else if (f.kind === "FAN") {
-      // 冷気範囲リング
-      ctx.strokeStyle = "rgba(56, 189, 248, 0.45)";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(f.x, f.y, 130, 0, Math.PI * 2);
-      ctx.stroke();
-
-      ctx.fillStyle = "#0284c7";
-      ctx.beginPath();
-      ctx.arc(f.x, f.y, 18, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#e0f2fe";
-      ctx.font = "bold 11px 'Segoe UI', 'Meiryo', sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("扇風機", f.x, f.y + 4);
-    } else if (f.kind === "PRESS_MACHINE") {
-      ctx.fillStyle = "#334155";
-      ctx.beginPath();
-      ctx.roundRect(f.x - 24, f.y - 16, 48, 32, 6);
+      ctx.roundRect(bx, by, 122, 24, 6);
       ctx.fill();
       ctx.strokeStyle = "#38bdf8";
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1.6;
       ctx.stroke();
-
-      const progress = 1 - Math.max(0, f.cooldownSec / f.intervalSec);
-      ctx.fillStyle = "#22c55e";
-      ctx.fillRect(f.x - 20, f.y + 9, 40 * progress, 4);
-
-      ctx.fillStyle = "#f8fafc";
-      ctx.font = "bold 10px 'Segoe UI', 'Meiryo', sans-serif";
+      ctx.fillStyle = "#e0f2fe";
+      ctx.font = "bold 11px 'Segoe UI', monospace";
       ctx.textAlign = "center";
-      ctx.fillText("製造機", f.x, f.y + 2);
-    } else if (f.kind === "ROLLING_LANE") {
-      // 坂道レーン本体
-      ctx.fillStyle = "rgba(30, 41, 59, 0.85)";
-      ctx.beginPath();
-      ctx.roundRect(f.x - 16, f.y - 34, 32, 68, 8);
-      ctx.fill();
-      ctx.strokeStyle = "#a855f7";
-      ctx.lineWidth = 2;
-      ctx.stroke();
+      ctx.fillText(
+        `運搬 ${Math.round(state.carrier.snowAmount)} (${state.carrier.temperatureC.toFixed(1)}℃)`,
+        bx + 61,
+        by + 16
+      );
 
-      // 転がって成長する雪玉
-      const ballY = f.y + 24 - f.rollingProgress * 48;
-      const ballR = 6 * f.rollingScale;
-      ctx.fillStyle = "#ffffff";
-      ctx.beginPath();
-      ctx.arc(f.x, ballY, ballR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = "#6366f1";
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
+      // 保管場所へドロップ中のガイド
+      if (pointer.isDown) {
+        const hovered = hitTestStorageSlot(pointer.x, pointer.y, state.teamSize);
+        if (hovered >= 0) {
+          const slot = getStorageSlotBounds(hovered, state.teamSize);
+          ctx.strokeStyle = "#22c55e";
+          ctx.lineWidth = 2.5;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(pointer.dragStartX, pointer.dragStartY);
+          ctx.lineTo(slot.left + slot.width * 0.5, slot.top + slot.height * 0.5);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+    }
 
-      ctx.fillStyle = "#e9d5ff";
-      ctx.font = "bold 9px 'Segoe UI', 'Meiryo', sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("転がし", f.x, f.y + 44);
+    // 保管場所上での擦る／うちわツールカーソル輪
+    if (
+      (state.selectedTool === "RUB_WARM" || state.selectedTool === "FAN_COOL") &&
+      pointer.y >= STORAGE_STRIP_BOUNDS.top &&
+      pointer.y <= STORAGE_STRIP_BOUNDS.top + STORAGE_STRIP_BOUNDS.height
+    ) {
+      ctx.strokeStyle = state.selectedTool === "RUB_WARM" ? "#fb923c" : "#38bdf8";
+      ctx.lineWidth = pointer.isDown ? 3 : 2;
+      ctx.beginPath();
+      ctx.arc(pointer.x, pointer.y, state.selectedTool === "RUB_WARM" ? 18 : 22, 0, Math.PI * 2);
+      ctx.stroke();
     }
 
     ctx.restore();
@@ -396,161 +634,49 @@ export class GameCanvasRenderer {
 
   private drawProjectile(p: Projectile): void {
     const ctx = this.ctx;
-    const radius = (p.kind === "ENEMY_SHOT" ? 6 : 7) * p.spec.sizeScale;
+    const radius = (p.kind === "PASS_TO_THROWER" ? 5.5 : 7) * p.spec.sizeScale;
     const drawY = p.y - p.z * 0.45;
 
     ctx.save();
-    // 地面影
     ctx.fillStyle = "rgba(15, 23, 42, 0.18)";
     ctx.beginPath();
     ctx.ellipse(p.x, p.y + 4, radius * 0.9, radius * 0.4, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // 雪玉本体
-    ctx.fillStyle =
-      p.kind === "ENEMY_SHOT" ? "#fecaca" : phaseToColor(p.spec.phase);
+    const sprite = this.scenery.ball(p.spec.phase, p.kind === "ENEMY_SHOT" && p.spec.phase !== "ICE");
+    ctx.drawImage(sprite, p.x - radius, drawY - radius, radius * 2, radius * 2);
+    ctx.strokeStyle = p.kind === "ENEMY_SHOT" && p.spec.phase !== "ICE" ? "#ef4444" : phaseTint(p.spec.phase);
+    ctx.lineWidth = p.spec.phase === "ICE" ? 2.6 : 1.3;
     ctx.beginPath();
     ctx.arc(p.x, drawY, radius, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = p.spec.phase === "ICE" ? "#ef4444" : "#0f172a";
-    ctx.lineWidth = p.spec.phase === "ICE" ? 2.5 : 1.2;
     ctx.stroke();
     ctx.restore();
   }
 
-  private drawCraftingHudOnCanvas(state: GameUiState, pointer: PointerOverlayState): void {
-    const c = state.crafting;
-    if (!c.hasSnow) return;
-
-    const ctx = this.ctx;
-    const panelX = CANVAS_WIDTH - 285;
-    const panelY = 362;
-    const panelW = 240;
-    const panelH = 128;
-
-    ctx.save();
-    ctx.fillStyle = "rgba(15, 23, 42, 0.9)";
-    ctx.beginPath();
-    ctx.roundRect(panelX, panelY, panelW, panelH, 10);
-    ctx.fill();
-    ctx.strokeStyle = phaseToColor(c.previewPhase);
-    ctx.lineWidth = 2.5;
-    ctx.stroke();
-
-    // タイトルと相ラベル
-    ctx.fillStyle = "#f8fafc";
-    ctx.font = "bold 13px 'Segoe UI', 'Meiryo', sans-serif";
-    ctx.textAlign = "left";
-    ctx.fillText(`手元の雪玉 [${snowKindLabel(c.snowKind)}]`, panelX + 12, panelY + 22);
-
-    ctx.fillStyle = phaseToColor(c.previewPhase);
-    ctx.font = "bold 14px 'Segoe UI', 'Meiryo', sans-serif";
-    ctx.textAlign = "right";
-    ctx.fillText(
-      `${phaseLabel(c.previewPhase)} (${c.previewQuality}点)`,
-      panelX + panelW - 12,
-      panelY + 22
-    );
-
-    // 密度・圧縮ゲージ（0.0 ~ 1.3）
-    const barX = panelX + 12;
-    const barY = panelY + 42;
-    const barW = panelW - 24;
-    const barH = 16;
-    const maxDensity = 1.3;
-
-    // ゾーン帯描画
-    ctx.fillStyle = "#334155";
-    ctx.fillRect(barX, barY, barW, barH);
-    // 極上ゾーン（緑）
-    const optStart = (SnowPhysicsEngine.OPTIMAL_DENSITY_MIN / maxDensity) * barW;
-    const optEnd = (SnowPhysicsEngine.OPTIMAL_DENSITY_MAX / maxDensity) * barW;
-    ctx.fillStyle = "rgba(16, 185, 129, 0.45)";
-    ctx.fillRect(barX + optStart, barY, optEnd - optStart, barH);
-    // 氷玉危険ゾーン（赤）
-    const iceStart =
-      ((c.snowKind === "WET"
-        ? SnowPhysicsEngine.ICE_DENSITY_THRESHOLD - 0.08
-        : SnowPhysicsEngine.ICE_DENSITY_THRESHOLD) /
-        maxDensity) *
-      barW;
-    ctx.fillStyle = "rgba(239, 68, 68, 0.55)";
-    ctx.fillRect(barX + iceStart, barY, barW - iceStart, barH);
-
-    // 現在密度インジケーター
-    const curX = barX + Math.min(1, c.density / maxDensity) * barW;
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(curX - 2, barY - 3, 4, barH + 6);
-
-    ctx.fillStyle = "#cbd5e1";
-    ctx.font = "11px 'Segoe UI', 'Meiryo', sans-serif";
-    ctx.textAlign = "left";
-    ctx.fillText(`圧縮密度: ${c.density.toFixed(2)}`, barX, barY - 5);
-
-    // 摩擦熱 U_vib ゲージ
-    const vibY = panelY + 80;
-    ctx.fillText(`摩擦熱 U_vib: ${c.vibrationEnergy.toFixed(2)}`, barX, vibY - 5);
-    ctx.fillStyle = "#334155";
-    ctx.fillRect(barX, vibY, barW, 10);
-    ctx.fillStyle = "#f97316";
-    ctx.fillRect(barX, vibY, barW * Math.min(1, c.vibrationEnergy / 1.0), 10);
-
-    // 操作ヒント
-    ctx.fillStyle = "#94a3b8";
-    ctx.font = "11px 'Segoe UI', 'Meiryo', sans-serif";
-    ctx.fillText(
-      c.isCompressing
-        ? "圧縮中… 上へフリックで味方へトス！"
-        : "長押しで圧縮 / 上へフリックでトス",
-      barX,
-      panelY + 114
-    );
-
-    // フリック方向ガイドライン
-    if (pointer.isDown && state.selectedTool === "CRAFT" && pointer.y < pointer.dragStartY - 25) {
-      ctx.strokeStyle = phaseToColor(c.previewPhase);
-      ctx.lineWidth = 3;
-      ctx.setLineDash([6, 4]);
-      ctx.beginPath();
-      ctx.moveTo(pointer.dragStartX, pointer.dragStartY);
-      ctx.lineTo(pointer.x, Math.min(280, pointer.y));
-      ctx.stroke();
-    }
-
-    ctx.restore();
-  }
-
-  private drawPlacementPreview(state: GameUiState, pointer: PointerOverlayState): void {
-    if (state.selectedTool === "CRAFT") return;
-    const ctx = this.ctx;
-    ctx.save();
-    if (state.selectedTool === "WALL") {
-      const clampedX = Math.max(95, Math.min(905, pointer.x));
-      ctx.strokeStyle = "#38bdf8";
-      ctx.setLineDash([5, 5]);
-      ctx.lineWidth = 2;
-      ctx.strokeRect(clampedX - 48, 266, 96, 22);
-    } else if (
-      pointer.x >= WORK_AREA_BOUNDS.left &&
-      pointer.x <= WORK_AREA_BOUNDS.right &&
-      pointer.y >= WORK_AREA_BOUNDS.top &&
-      pointer.y <= WORK_AREA_BOUNDS.bottom
+  private drawSnowBurst(fx: VisualEffect): void {
+    if (
+      fx.kind === "PASS_SPARK" ||
+      fx.kind === "RUB_HEAT" ||
+      fx.kind === "FAN_COOL"
     ) {
-      ctx.strokeStyle = "#22c55e";
-      ctx.setLineDash([5, 5]);
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(pointer.x, pointer.y, 22, 0, Math.PI * 2);
-      ctx.stroke();
-      if (state.selectedTool === "STOVE" || state.selectedTool === "FAN") {
-        ctx.strokeStyle =
-          state.selectedTool === "STOVE"
-            ? "rgba(249, 115, 22, 0.45)"
-            : "rgba(56, 189, 248, 0.45)";
-        ctx.beginPath();
-        ctx.arc(pointer.x, pointer.y, 130, 0, Math.PI * 2);
-        ctx.stroke();
-      }
+      return;
+    }
+    const life = fx.ageSec / 0.75;
+    if (life >= 1) return;
+    let seed = 7;
+    for (let i = 0; i < fx.id.length; i++) seed = (seed * 31 + fx.id.charCodeAt(i)) | 0;
+    const rnd = sceneRandom(seed);
+    const ctx = this.ctx;
+    const ease = 1 - Math.pow(1 - life, 3);
+    ctx.save();
+    for (let i = 0; i < 14; i++) {
+      const ang = rnd() * Math.PI * 2;
+      const dist = (10 + rnd() * 28) * ease;
+      const size = i < 5 ? (6 + rnd() * 8) * (0.6 + life) : 1.5 + rnd() * 2.0;
+      const x = fx.x + Math.cos(ang) * dist;
+      const y = fx.y + Math.sin(ang) * dist * 0.65 - 10 * ease + 28 * life * life;
+      ctx.globalAlpha = (1 - life) * (i < 5 ? 0.68 : 1);
+      ctx.drawImage(this.scenery.puff, x - size, y - size, size * 2, size * 2);
     }
     ctx.restore();
   }
@@ -558,36 +684,48 @@ export class GameCanvasRenderer {
   private drawBlizzardOverlay(wind: Vec2, intensity: number, dt: number): void {
     const ctx = this.ctx;
     ctx.save();
-    ctx.fillStyle = `rgba(255, 255, 255, ${0.35 + intensity * 0.45})`;
-    for (const f of this.snowFlakes) {
-      f.x += wind.x * 1.4 * dt;
-      f.y += (f.speed + wind.y * 1.5) * dt;
+    const flakes = this.snowFlakes;
+    for (let i = 0; i < flakes.length; i++) {
+      const f = flakes[i];
+      const near = 0.55 + (f.r - 1.5) * 0.32;
+      f.x += (wind.x * 1.4 * near + Math.sin(this.clock * 1.3 + i) * 7) * dt;
+      f.y += (f.speed * near + wind.y * 1.5) * dt;
       if (f.x < 0) f.x += CANVAS_WIDTH;
       if (f.x > CANVAS_WIDTH) f.x -= CANVAS_WIDTH;
       if (f.y > CANVAS_HEIGHT) {
         f.y = 0;
         f.x = Math.random() * CANVAS_WIDTH;
       }
-      ctx.beginPath();
-      ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
-      ctx.fill();
+    }
+
+    ctx.lineCap = "round";
+    ctx.strokeStyle = `rgba(255, 255, 255, ${0.48 + intensity * 0.34})`;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    for (const f of flakes) {
+      if (f.r > 3.1) continue;
+      ctx.moveTo(f.x, f.y);
+      ctx.lineTo(f.x - wind.x * 0.05, f.y - 0.6 - f.speed * 0.018);
+    }
+    ctx.stroke();
+
+    ctx.globalAlpha = 0.5 + intensity * 0.3;
+    for (const f of flakes) {
+      if (f.r <= 3.1) continue;
+      const r = f.r * 1.5;
+      ctx.drawImage(this.scenery.puff, f.x - r, f.y - r, r * 2, r * 2);
     }
     ctx.restore();
   }
-}
 
-function phaseToColor(phase: SnowballPhase): string {
-  switch (phase) {
-    case "CRUMBLE":
-      return "#94a3b8";
-    case "LIGHT":
-      return "#38bdf8";
-    case "OPTIMAL":
-      return "#10b981";
-    case "HEAVY":
-      return "#f59e0b";
-    case "ICE":
-      return "#ef4444";
+  private outlinedText(text: string, x: number, y: number, fill = "#0f172a"): void {
+    const ctx = this.ctx;
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "rgba(248, 250, 252, 0.85)";
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = fill;
+    ctx.fillText(text, x, y);
   }
 }
 
@@ -602,17 +740,32 @@ function phaseLabel(phase: SnowballPhase): string {
     case "HEAVY":
       return "過重玉";
     case "ICE":
-      return "氷玉(反則!)";
+      return "氷玉(諸刃!)";
   }
 }
 
-function snowKindLabel(kind: "STANDARD" | "POWDER" | "WET"): string {
-  switch (kind) {
-    case "POWDER":
-      return "パウダー";
-    case "WET":
-      return "ベチャ雪";
-    default:
-      return "標準雪";
+function moistureStateLabel(state: StorageMoistureState, hasMelted: boolean): string {
+  switch (state) {
+    case "DRY_POWDER":
+      return "さらさら";
+    case "PACKABLE":
+      return hasMelted ? "適正(冷)" : "適正";
+    case "MELTED":
+      return "溶け雪";
+    case "FROZEN_ICE":
+      return "氷結!";
+  }
+}
+
+function moistureStateColor(state: StorageMoistureState): string {
+  switch (state) {
+    case "DRY_POWDER":
+      return "#94a3b8";
+    case "PACKABLE":
+      return "#10b981";
+    case "MELTED":
+      return "#f59e0b";
+    case "FROZEN_ICE":
+      return "#67e8f9";
   }
 }

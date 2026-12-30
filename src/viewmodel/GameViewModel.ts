@@ -1,95 +1,116 @@
 import { DeterministicPrng } from "../model/DeterministicPrng.js";
-import { FrontlineAIController } from "../model/FrontlineAIController.js";
-import { LogisticsCraftEngine } from "../model/LogisticsCraftEngine.js";
+import { FrontlineAIController, getRoleLabel } from "../model/FrontlineAIController.js";
 import { SnowPhysicsEngine } from "../model/SnowPhysicsEngine.js";
-import { SpacePacketEngine } from "../model/SpacePacketEngine.js";
+import {
+  getStorageSlotBounds,
+  hitTestStorageSlot,
+  SpacePacketEngine,
+} from "../model/SpacePacketEngine.js";
 import {
   BattleNotification,
+  CarrierState,
+  CastleWallSection,
   CombatUnit,
-  CraftingState,
-  Facility,
   FacilityCatalogItem,
-  FacilityKind,
   GameOverReason,
   GamePhase,
   GameUiState,
   PlayerTool,
   Projectile,
   ScoreBreakdown,
-  SnowWall,
+  SnowCastle,
   SpacePacketGrid,
   StageConfig,
+  TeamSizeVariant,
   VisualEffect,
 } from "../model/types.js";
-import { SNOW_WALL_COST, StageDataRepository } from "../repository/StageDataRepository.js";
+import { StageDataRepository } from "../repository/StageDataRepository.js";
 
 /** View 側へ通知する効果音トリガー */
 export type SoundCue =
   | "SCOOP"
-  | "COMPRESS_TICK"
-  | "ICE_WARNING"
-  | "TOSS"
+  | "DISTRIBUTE"
+  | "RUB"
+  | "FAN"
+  | "MELT"
+  | "FREEZE"
+  | "CASTLE_HIT"
   | "HIT"
   | "KNOCKBACK"
   | "CRUMBLE"
-  | "FOUL_WHISTLE"
-  | "BUILD"
   | "WALL_BLOCK"
-  | "VICTORY";
+  | "WALL_BUILD"
+  | "VICTORY"
+  | "DEFEAT";
 
 export type StateListener = (state: GameUiState) => void;
 export type SoundListener = (cue: SoundCue) => void;
 
 /**
- * ゲーム全体の状態管理と更新ループを統括する ViewModel
+ * パワーディフェンス全体の状態管理と更新ループを統括する ViewModel
  * （MVVM + Repository パターン準拠）
+ *
+ * - プレイヤーは兵站の管理者：フィールドの雪を集め、各自の保管場所へ配り、擦る／仰ぐで温度管理する。
+ * - グリッドからの直接雪玉供給および G3 旧設備（製造機・レーン・ストーブ・扇風機）は無効化。
  */
 export class GameViewModel {
   private readonly spaceEngine = new SpacePacketEngine();
   private readonly physicsEngine = new SnowPhysicsEngine();
-  private readonly logisticsEngine = new LogisticsCraftEngine(
-    this.spaceEngine,
-    this.physicsEngine
-  );
   private readonly frontlineAI = new FrontlineAIController(this.physicsEngine);
 
   private phase: GamePhase = "TITLE";
   private gameOverReason: GameOverReason = "NONE";
   private stage: StageConfig;
+  private teamSize: TeamSizeVariant;
+  private teamSizeOverride: TeamSizeVariant | null = null;
   private elapsedSec = 0;
   private packets: SpacePacketGrid;
-  private crafting: CraftingState;
-  private snowStock = 0;
-  private selectedTool: PlayerTool = "CRAFT";
+  private carrier: CarrierState;
+  private selectedTool: PlayerTool = "SCOOP_AND_DISTRIBUTE";
+
+  private allyCastle: SnowCastle;
+  private enemyCastle: SnowCastle;
+  private allyWalls: CastleWallSection[] = [];
+  private enemyWalls: CastleWallSection[] = [];
   private allies: CombatUnit[] = [];
   private enemies: CombatUnit[] = [];
-  private remainingEnemySpawns = { count: 0 };
   private projectiles: Projectile[] = [];
-  private facilities: Facility[] = [];
-  private walls: SnowWall[] = [];
   private effects: VisualEffect[] = [];
   private notifications: BattleNotification[] = [];
-  private prng = new DeterministicPrng(20261213);
+  private prng = new DeterministicPrng(20261230);
 
-  private defeatedEnemies = 0;
-  private suppliedQualities: number[] = [];
-  private allyDamageTaken = 0;
-  private foulOccurred = false;
+  private craftedQualities: number[] = [];
+  private thrownCount = 0;
+  private friendlyWallDamage = 0;
+  private wallsBuilt = 0;
+  private wallsReinforced = 0;
+  private castleDamageDealt = 0;
+  private allyCastleDamageTaken = 0;
   private soundMuted = false;
 
   private nextNoticeId = 1;
-  private compressSoundAcc = 0;
+  private nextVmEffectId = 1;
+  private lastRubSoundAt = -1;
+  private lastFanSoundAt = -1;
 
   private readonly stateListeners = new Set<StateListener>();
   private readonly soundListeners = new Set<SoundListener>();
 
   constructor(private readonly repository: StageDataRepository) {
     this.stage = this.repository.getStages()[0];
+    this.teamSize = this.stage.teamSize;
     this.packets = this.spaceEngine.createGrid(this.stage);
-    this.crafting = this.physicsEngine.createEmptyCraftingState(
+    this.carrier = this.physicsEngine.createEmptyCarrier(
       this.stage.ambientTempC,
       this.stage.ambientHumidity
     );
+    const initial = this.frontlineAI.createBattlefield(this.stage, this.prng, null);
+    this.allyCastle = initial.allyCastle;
+    this.enemyCastle = initial.enemyCastle;
+    this.allyWalls = initial.allyWalls;
+    this.enemyWalls = initial.enemyWalls;
+    this.allies = initial.allies;
+    this.enemies = initial.enemies;
   }
 
   /** UI状態の購読登録 */
@@ -105,41 +126,70 @@ export class GameViewModel {
     return () => this.soundListeners.delete(listener);
   }
 
-  /** 設備カタログを取得する */
+  /** 旧設備カタログ（G3 方針で無効化・互換保持） */
   public getFacilityCatalog(): FacilityCatalogItem[] {
     return this.repository.getFacilityCatalog();
   }
 
-  /** 指定ステージでゲームを開始する */
-  public startStage(stageId: string, seed = Date.now()): void {
-    this.stage = this.repository.getStageById(stageId);
+  /** 編成人数オーバーライド（4人版 / 5人版 / ステージ標準）を設定する */
+  public setTeamSizeOverride(size: TeamSizeVariant | null): void {
+    this.teamSizeOverride = size;
+    if (this.phase === "TITLE") {
+      this.teamSize = size ?? this.stage.teamSize;
+    }
+    this.emitState();
+  }
+
+  /** 指定ステージでゲームを開始する（overrides でクラス名・人数等を差し替え可能） */
+  public startStage(
+    stageId: string,
+    seed = Date.now(),
+    overrides?: Partial<StageConfig>
+  ): void {
+    this.stage = this.repository.createStageConfig(stageId, overrides);
+    const effectiveSize = overrides?.teamSize ?? this.teamSizeOverride ?? this.stage.teamSize;
+    this.stage.teamSize = effectiveSize;
     this.prng = new DeterministicPrng(seed);
     this.phase = "PLAYING";
     this.gameOverReason = "NONE";
     this.elapsedSec = 0;
     this.packets = this.spaceEngine.createGrid(this.stage);
-    this.crafting = this.physicsEngine.createEmptyCraftingState(
+    this.carrier = this.physicsEngine.createEmptyCarrier(
       this.stage.ambientTempC,
       this.stage.ambientHumidity
     );
-    this.snowStock = this.stage.initialSnowStock;
-    this.selectedTool = "CRAFT";
+    this.selectedTool = "SCOOP_AND_DISTRIBUTE";
     this.projectiles = [];
-    this.facilities = [];
-    this.walls = [];
     this.effects = [];
     this.notifications = [];
-    this.defeatedEnemies = 0;
-    this.suppliedQualities = [];
-    this.allyDamageTaken = 0;
-    this.foulOccurred = false;
+    this.craftedQualities = [];
+    this.thrownCount = 0;
+    this.friendlyWallDamage = 0;
+    this.wallsBuilt = 0;
+    this.wallsReinforced = 0;
+    this.castleDamageDealt = 0;
+    this.allyCastleDamageTaken = 0;
+    this.lastRubSoundAt = -1;
+    this.lastFanSoundAt = -1;
 
-    const initial = this.frontlineAI.createInitialUnits(this.stage, this.prng);
+    const initial = this.frontlineAI.createBattlefield(
+      this.stage,
+      this.prng,
+      effectiveSize
+    );
+    this.teamSize = initial.teamSize;
+    this.allyCastle = initial.allyCastle;
+    this.enemyCastle = initial.enemyCastle;
+    this.allyWalls = initial.allyWalls;
+    this.enemyWalls = initial.enemyWalls;
     this.allies = initial.allies;
     this.enemies = initial.enemies;
-    this.remainingEnemySpawns = { count: initial.remainingSpawns };
 
-    this.pushNotice(`${this.stage.title} 開始！ ${this.stage.strategyHint}`, "INFO");
+    this.pushNotice(
+      `${this.stage.allyClassName} vs ${this.stage.enemyClassName}（${this.teamSize}人版）開戦！`,
+      "INFO"
+    );
+    this.pushNotice(this.stage.strategyHint, "INFO");
     this.emitState();
   }
 
@@ -149,12 +199,9 @@ export class GameViewModel {
     this.emitState();
   }
 
-  /** ツール（握り／雪壁／各種設備）を切り替える */
+  /** プレイヤーの兵站管理ツールを切り替える */
   public selectTool(tool: PlayerTool): void {
     this.selectedTool = tool;
-    if (tool !== "CRAFT") {
-      this.crafting.isCompressing = false;
-    }
     this.emitState();
   }
 
@@ -165,125 +212,160 @@ export class GameViewModel {
   }
 
   /**
-   * ドラッグによる雪かき（収集）
-   * 空間パケットから雪を採取し、手元の作業雪および余剰雪ストック（設備・雪壁用）へ加算する。
+   * フィールド（下段グリッド）から雪を集めて運搬雪（carrier）に加える
    */
-  public scoopAt(x: number, y: number, amount = 14): boolean {
+  public scoopAt(x: number, y: number, amount = 18): boolean {
     if (this.phase !== "PLAYING") return false;
+    if (this.carrier.snowAmount >= 100) return false;
     const res = this.spaceEngine.scoopSnow(this.packets, x, y, amount);
     if (!res || res.scooped <= 0.5) return false;
 
-    this.physicsEngine.addScoopedSnow(
-      this.crafting,
+    const added = this.physicsEngine.addScoopedToCarrier(
+      this.carrier,
       res.scooped,
       res.temperatureC,
       res.humidity
     );
-    // かき集めた雪の一部は余剰雪ストックにも蓄積（設備・雪壁ビルド用）
-    this.snowStock = Math.min(300, this.snowStock + res.scooped * 0.45);
+    if (added <= 0) return false;
+
     this.emitSound("SCOOP");
+    this.emitState();
     return true;
-  }
-
-  /** 長押しによる圧縮開始 */
-  public beginCompression(): void {
-    if (this.phase !== "PLAYING" || !this.crafting.hasSnow) return;
-    this.crafting.isCompressing = true;
-    this.compressSoundAcc = 0;
-  }
-
-  /** 長押しによる圧縮終了 */
-  public endCompression(): void {
-    this.crafting.isCompressing = false;
   }
 
   /**
-   * フリック／スワイプによる前線味方へのトス供給
+   * 運搬雪（carrier）を対象味方クラスメイトの個人保管場所へ配布する
    */
-  public tossCraftedSnowball(originX: number, originY: number, targetX: number): boolean {
-    if (this.phase !== "PLAYING" || !this.crafting.hasSnow) return false;
+  public distributeToStorage(unitIdOrSlot: string | number, amount?: number): boolean {
+    if (this.phase !== "PLAYING" || !this.carrier.hasSnow) return false;
+    const unit = this.findAllyUnit(unitIdOrSlot);
+    if (!unit) return false;
 
-    this.crafting.isCompressing = false;
-    const spec = this.physicsEngine.finalizeSnowball(this.crafting, "PLAYER", 1.0);
-    const targetAlly = this.frontlineAI.launchTossToAlly(
-      this.projectiles,
-      this.allies,
-      originX,
-      originY,
-      targetX,
-      spec
+    const reqAmount = amount !== undefined ? Math.min(amount, this.carrier.snowAmount) : this.carrier.snowAmount;
+    const deposited = this.physicsEngine.depositToStorage(
+      unit.storage,
+      reqAmount,
+      this.carrier.temperatureC,
+      this.carrier.humidity
     );
-
-    if (!targetAlly) return false;
-
-    this.suppliedQualities.push(spec.qualityScore);
-    if (spec.phase === "OPTIMAL") {
-      this.pushNotice(`極上玉 (品質${spec.qualityScore}) を ${targetAlly.name} へトス！`, "GOOD");
-    } else if (spec.phase === "ICE") {
-      this.pushNotice(`危険！氷玉を ${targetAlly.name} へ供給してしまった！`, "DANGER");
-    } else if (spec.phase === "CRUMBLE") {
-      this.pushNotice("圧縮不足！崩れ玉になってしまった…", "WARN");
+    if (deposited <= 0) {
+      this.pushNotice(`${unit.name} の保管場所は満杯です。`, "WARN");
+      this.emitState();
+      return false;
     }
 
-    // 手元をリセット
-    this.crafting = this.physicsEngine.createEmptyCraftingState(
-      this.packets.ambientTempC,
-      this.packets.ambientHumidity
+    this.carrier.snowAmount = Math.max(0, this.carrier.snowAmount - deposited);
+    if (this.carrier.snowAmount < 0.5) {
+      this.carrier = this.physicsEngine.createEmptyCarrier(
+        this.packets.ambientTempC,
+        this.packets.ambientHumidity
+      );
+    } else {
+      this.carrier.hasSnow = this.carrier.snowAmount >= 5;
+    }
+
+    const slot = getStorageSlotBounds(unit.slotOrder, this.teamSize);
+    this.pushEffect(
+      "PASS_SPARK",
+      slot.left + slot.width * 0.5,
+      slot.top + 12,
+      `+${Math.round(deposited)}雪`,
+      "#38bdf8",
+      0.65
     );
-    this.emitSound("TOSS");
+    this.emitSound("DISTRIBUTE");
     this.emitState();
     return true;
   }
 
-  /** 選択中のビルドツールで設備または雪壁を配置する */
-  public placeSelectedBuild(x: number, y: number): boolean {
+  /** キャンバス座標から該当する個人保管場所へ配布する */
+  public distributeAt(x: number, y: number, amount?: number): boolean {
+    const slotOrder = hitTestStorageSlot(x, y, this.teamSize);
+    if (slotOrder < 0) return false;
+    return this.distributeToStorage(slotOrder, amount);
+  }
+
+  /**
+   * 対象味方の個人保管場所を「擦る」：摩擦熱と温度が上昇し、擦り続けると雪が溶ける
+   */
+  public rubStorage(unitIdOrSlot: string | number, intensity = 0.35): boolean {
     if (this.phase !== "PLAYING") return false;
+    const unit = this.findAllyUnit(unitIdOrSlot);
+    if (!unit || unit.storage.snowAmount <= 0) return false;
 
-    if (this.selectedTool === "WALL") {
-      if (this.snowStock < SNOW_WALL_COST) {
-        this.pushNotice(`雪ストック不足（雪壁には ${SNOW_WALL_COST} 必要）`, "WARN");
-        this.emitState();
-        return false;
-      }
-      const built = this.logisticsEngine.buildSnowWall(this.walls, x);
-      if (!built) {
-        this.pushNotice("その位置の雪壁はすでに満タンです。", "INFO");
-        return false;
-      }
-      this.snowStock -= SNOW_WALL_COST;
-      this.pushNotice("正圧雪壁（バリケード）を構築！", "GOOD");
-      this.emitSound("BUILD");
-      this.emitState();
-      return true;
-    }
-
-    if (this.selectedTool === "CRAFT") return false;
-
-    const kind = this.selectedTool as FacilityKind;
-    const spec = this.repository.getFacilitySpec(kind);
-    if (this.snowStock < spec.snowCost) {
-      this.pushNotice(`雪ストック不足（${spec.name} には ${spec.snowCost} 必要）`, "WARN");
-      this.emitState();
-      return false;
-    }
-
-    const placed = this.logisticsEngine.placeFacility(
-      this.facilities,
-      kind,
-      x,
-      y,
-      spec.intervalSec
+    const result = this.physicsEngine.rubStorage(unit.storage, intensity);
+    const slot = getStorageSlotBounds(unit.slotOrder, this.teamSize);
+    this.pushEffect(
+      "RUB_HEAT",
+      slot.left + slot.width * 0.5,
+      slot.top + 18,
+      result.meltedNow ? "融解!溶けた!" : "擦る 熱↑",
+      result.meltedNow ? "#f59e0b" : "#fb923c",
+      0.5
     );
-    if (!placed) {
-      this.pushNotice("作業エリア内の空きスペースに配置してください。", "WARN");
-      return false;
+
+    if (result.meltedNow) {
+      this.pushNotice(
+        `${unit.name}（${getRoleLabel(unit.role)}）の雪が溶けた！うちわで冷ますと氷になる！`,
+        "WARN"
+      );
+      this.emitSound("MELT");
+    } else if (this.elapsedSec - this.lastRubSoundAt >= 0.14) {
+      this.lastRubSoundAt = this.elapsedSec;
+      this.emitSound("RUB");
     }
 
-    this.snowStock -= spec.snowCost;
-    this.pushNotice(`${spec.name} を設置しました！`, "GOOD");
-    this.emitSound("BUILD");
     this.emitState();
     return true;
+  }
+
+  /** キャンバス座標上で保管場所を擦る（ドラッグ距離に応じて強度を算出） */
+  public rubAt(x: number, y: number, dragDistancePx: number): boolean {
+    const slotOrder = hitTestStorageSlot(x, y, this.teamSize);
+    if (slotOrder < 0) return false;
+    const intensity = Math.max(0.2, Math.min(0.95, dragDistancePx / 32));
+    return this.rubStorage(slotOrder, intensity);
+  }
+
+  /**
+   * 対象味方の個人保管場所を「うちわで仰ぐ」：温度が低下し、溶けた雪は凍って氷になる
+   */
+  public fanStorage(unitIdOrSlot: string | number, intensity = 0.5): boolean {
+    if (this.phase !== "PLAYING") return false;
+    const unit = this.findAllyUnit(unitIdOrSlot);
+    if (!unit || unit.storage.snowAmount <= 0) return false;
+
+    const result = this.physicsEngine.fanStorage(unit.storage, intensity);
+    const slot = getStorageSlotBounds(unit.slotOrder, this.teamSize);
+    this.pushEffect(
+      "FAN_COOL",
+      slot.left + slot.width * 0.5,
+      slot.top + 18,
+      result.frozeNow ? "凍結!氷になった!" : "冷やす 温度↓",
+      result.frozeNow ? "#67e8f9" : "#38bdf8",
+      result.frozeNow ? 0.9 : 0.5
+    );
+
+    if (result.frozeNow) {
+      this.pushNotice(
+        `雪が凍って氷になった！氷玉は最高威力だが自軍壁にも当たる諸刃！`,
+        "DANGER"
+      );
+      this.emitSound("FREEZE");
+    } else if (this.elapsedSec - this.lastFanSoundAt >= 0.16) {
+      this.lastFanSoundAt = this.elapsedSec;
+      this.emitSound("FAN");
+    }
+
+    this.emitState();
+    return true;
+  }
+
+  /** キャンバス座標上で保管場所をうちわで仰ぐ */
+  public fanAt(x: number, y: number, intensity = 0.55): boolean {
+    const slotOrder = hitTestStorageSlot(x, y, this.teamSize);
+    if (slotOrder < 0) return false;
+    return this.fanStorage(slotOrder, intensity);
   }
 
   /**
@@ -295,76 +377,51 @@ export class GameViewModel {
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
     this.elapsedSec += dt;
 
-    // 1. 空間パケット更新（吹雪フロー・ストーブ／扇風機の影響）
-    this.spaceEngine.step(
-      this.packets,
-      this.facilities,
-      this.elapsedSec,
-      dt,
-      this.stage.baseWind
-    );
+    // 1. 空間パケット更新（G3 旧設備は未呼び出しのため facilities=[]）
+    this.spaceEngine.step(this.packets, [], this.elapsedSec, dt, this.stage.baseWind);
 
-    // 2. 手元の熱圧縮・摩擦熱 U_vib 更新
-    const prevPreview = this.crafting.previewPhase;
-    this.physicsEngine.stepCompression(this.crafting, dt);
-    if (this.crafting.isCompressing) {
-      this.compressSoundAcc += dt;
-      if (this.compressSoundAcc >= 0.14) {
-        this.compressSoundAcc = 0;
-        this.emitSound("COMPRESS_TICK");
-      }
-      if (prevPreview !== "ICE" && this.crafting.previewPhase === "ICE") {
-        this.emitSound("ICE_WARNING");
-        this.pushNotice("警告：密度臨界！氷玉（反則）に相転移しました！", "DANGER");
-      }
-    }
-
-    // 3. 自動化設備の生産・自動トス
-    const produced = this.logisticsEngine.stepFacilities(this.facilities, this.packets, dt);
-    for (const item of produced) {
-      const target = this.frontlineAI.launchTossToAlly(
-        this.projectiles,
-        this.allies,
-        item.originX,
-        item.originY,
-        item.originX,
-        item.spec
-      );
-      if (target) {
-        this.suppliedQualities.push(item.spec.qualityScore);
-      }
-    }
-
-    // 4. 前線AI戦闘・弾道・雪壁ガード更新
+    // 2. クラス対抗対戦AI・役割行動・弾道・城壁・城更新
     const events = this.frontlineAI.step(
       this.stage,
+      this.allyCastle,
+      this.enemyCastle,
+      this.allyWalls,
+      this.enemyWalls,
       this.allies,
       this.enemies,
-      this.remainingEnemySpawns,
       this.projectiles,
-      this.walls,
       this.effects,
       this.packets.globalWind,
       this.prng,
       dt
     );
 
-    this.logisticsEngine.cleanupDestroyedWalls(this.walls);
-
-    if (events.defeatedEnemyNames.length > 0) {
-      this.defeatedEnemies += events.defeatedEnemyNames.length;
-      for (const name of events.defeatedEnemyNames) {
-        this.pushNotice(`${name} を撃破！ (+500pt)`, "GOOD");
-      }
+    for (const spec of events.craftedSpecs) {
+      this.craftedQualities.push(spec.qualityScore);
     }
-    this.allyDamageTaken += events.allyDamageTaken;
+    this.thrownCount += events.thrownCount;
+    this.friendlyWallDamage += events.friendlyWallDamage;
+    this.wallsBuilt += events.wallsBuilt;
+    this.wallsReinforced += events.wallsReinforced;
+    this.castleDamageDealt += events.enemyCastleDamageDealt;
+    this.allyCastleDamageTaken += events.allyCastleDamageTaken;
 
-    if (events.knockbackCount > 0) this.emitSound("KNOCKBACK");
-    else if (events.hitCount > 0) this.emitSound("HIT");
+    if (events.enemyCastleDamageDealt > 0 || events.allyCastleDamageTaken > 0) {
+      this.emitSound("CASTLE_HIT");
+    } else if (events.knockbackCount > 0) {
+      this.emitSound("KNOCKBACK");
+    } else if (events.hitCount > 0) {
+      this.emitSound("HIT");
+    }
     if (events.crumbleCount > 0) this.emitSound("CRUMBLE");
     if (events.wallBlockCount > 0) this.emitSound("WALL_BLOCK");
+    if (events.wallsBuilt > 0 || events.wallsReinforced > 0) this.emitSound("WALL_BUILD");
 
-    // 5. 通知ログ寿命更新
+    if (events.iceFriendlyFireCount > 0) {
+      this.pushNotice("氷玉が自軍の城壁を削った（諸刃ダメージ）！", "WARN");
+    }
+
+    // 3. 通知ログ寿命更新
     for (let i = this.notifications.length - 1; i >= 0; i--) {
       this.notifications[i].ageSec += dt;
       if (this.notifications[i].ageSec > 5.0) {
@@ -372,36 +429,28 @@ export class GameViewModel {
       }
     }
 
-    // 6. 勝敗・ゲームオーバー判定
-    if (events.foulIceBallBy) {
-      this.foulOccurred = true;
-      this.phase = "GAME_OVER";
-      this.gameOverReason = "FOUL_ICE_BALL";
-      this.pushNotice(
-        `反則退場！${events.foulIceBallBy} が氷玉を投げてしまった！`,
-        "DANGER"
-      );
-      this.emitSound("FOUL_WHISTLE");
-      this.emitState();
-      return;
-    }
-
-    const aliveAllies = this.allies.filter((a) => a.hp > 0 && !a.isFouledOut).length;
-    if (aliveAllies === 0) {
-      this.phase = "GAME_OVER";
-      this.gameOverReason = "ALLIES_WIPED";
-      this.pushNotice("前線の味方が全滅してしまった…", "DANGER");
-      this.emitState();
-      return;
-    }
-
-    const aliveEnemies = this.enemies.filter((e) => e.hp > 0).length;
-    if (aliveEnemies === 0 && this.remainingEnemySpawns.count === 0) {
+    // 4. 勝敗判定（相手の城を落とせば勝ち／自軍の城が落ちれば負け）
+    if (this.enemyCastle.hp <= 0) {
       this.phase = "VICTORY";
       const breakdown = this.computeScoreBreakdown();
       this.repository.saveHighScore(this.stage.id, breakdown.totalScore);
-      this.pushNotice(`勝利！最終スコア ${breakdown.totalScore} pt`, "GOOD");
+      this.pushNotice(
+        `勝利！${this.enemyCastle.className}の城を落とした！（${breakdown.totalScore} pt）`,
+        "GOOD"
+      );
       this.emitSound("VICTORY");
+      this.emitState();
+      return;
+    }
+
+    if (this.allyCastle.hp <= 0) {
+      this.phase = "GAME_OVER";
+      this.gameOverReason = "ALLY_CASTLE_FELL";
+      this.pushNotice(
+        `敗北…${this.allyCastle.className}の城が落ちてしまった…`,
+        "DANGER"
+      );
+      this.emitSound("DEFEAT");
       this.emitState();
       return;
     }
@@ -410,29 +459,28 @@ export class GameViewModel {
   }
 
   /**
-   * 企画仕様書準拠のスコア計算式:
-   * 最終スコア = (味方チームの敵撃破数 × 500) + (供給雪玉の平均品質スコア[0..100] × 20) + ノーダメージ・無反則ボーナス
+   * パワーディフェンス スコア計算式:
+   * (敵城ダメージ × 10) + (平均品質スコア[0..100] × 20) + 自城無傷ボーナス(1000)
    */
   public computeScoreBreakdown(): ScoreBreakdown {
-    const defeatPoints = this.defeatedEnemies * 500;
+    const damagePoints = this.castleDamageDealt * 10;
     const avgQuality =
-      this.suppliedQualities.length > 0
+      this.craftedQualities.length > 0
         ? Math.round(
-            this.suppliedQualities.reduce((sum, q) => sum + q, 0) /
-              this.suppliedQualities.length
+            this.craftedQualities.reduce((sum, q) => sum + q, 0) /
+              this.craftedQualities.length
           )
         : 0;
     const qualityPoints = avgQuality * 20;
-    const noDamageNoFoulBonus =
-      this.allyDamageTaken === 0 && !this.foulOccurred ? 1500 : 0;
+    const castleIntegrityBonus = this.allyCastleDamageTaken === 0 ? 1000 : 0;
 
     return {
-      defeatedEnemies: this.defeatedEnemies,
-      defeatPoints,
+      castleDamageDealt: this.castleDamageDealt,
+      damagePoints,
       averageQuality: avgQuality,
       qualityPoints,
-      noDamageNoFoulBonus,
-      totalScore: defeatPoints + qualityPoints + noDamageNoFoulBonus,
+      castleIntegrityBonus,
+      totalScore: damagePoints + qualityPoints + castleIntegrityBonus,
     };
   }
 
@@ -445,30 +493,63 @@ export class GameViewModel {
       stage: this.stage,
       stages: this.repository.getStages(),
       highScores: this.repository.loadHighScores(),
+      teamSize: this.teamSize,
+      teamSizeOverride: this.teamSizeOverride,
       elapsedSec: this.elapsedSec,
       packets: this.packets,
-      crafting: { ...this.crafting },
-      snowStock: Math.floor(this.snowStock),
+      carrier: { ...this.carrier },
       selectedTool: this.selectedTool,
+      allyCastle: { ...this.allyCastle },
+      enemyCastle: { ...this.enemyCastle },
+      allyWalls: this.allyWalls,
+      enemyWalls: this.enemyWalls,
       allies: this.allies,
       enemies: this.enemies,
-      remainingEnemySpawns: this.remainingEnemySpawns.count,
       projectiles: this.projectiles,
-      facilities: this.facilities,
-      walls: this.walls,
+      // G3 方針により旧設備は本ラウンドでは無効（常に空配列）
+      facilities: [],
       effects: this.effects,
       notifications: this.notifications,
       stats: {
-        defeatedEnemies: this.defeatedEnemies,
-        totalEnemies: this.stage.enemyWaveCount,
-        suppliedCount: this.suppliedQualities.length,
+        craftedCount: this.craftedQualities.length,
+        thrownCount: this.thrownCount,
         averageQuality: scoreBreakdown.averageQuality,
-        allyDamageTaken: this.allyDamageTaken,
-        foulOccurred: this.foulOccurred,
+        friendlyWallDamage: this.friendlyWallDamage,
+        wallsBuilt: this.wallsBuilt,
+        wallsReinforced: this.wallsReinforced,
+        castleDamageDealt: this.castleDamageDealt,
+        allyCastleDamageTaken: this.allyCastleDamageTaken,
       },
       scoreBreakdown,
       soundMuted: this.soundMuted,
     };
+  }
+
+  private findAllyUnit(unitIdOrSlot: string | number): CombatUnit | undefined {
+    if (typeof unitIdOrSlot === "number") {
+      return this.allies.find((u) => u.slotOrder === unitIdOrSlot);
+    }
+    return this.allies.find((u) => u.id === unitIdOrSlot);
+  }
+
+  private pushEffect(
+    kind: VisualEffect["kind"],
+    x: number,
+    y: number,
+    label: string,
+    color: string,
+    maxAgeSec: number
+  ): void {
+    this.effects.push({
+      id: `vmfx_${this.nextVmEffectId++}`,
+      kind,
+      x,
+      y,
+      label,
+      color,
+      ageSec: 0,
+      maxAgeSec,
+    });
   }
 
   private pushNotice(text: string, tone: BattleNotification["tone"]): void {

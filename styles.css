@@ -247,10 +247,51 @@ body {
 }
 
 .lead {
-  margin: 0 0 18px;
-  font-size: 14px;
+  margin: 0 0 14px;
+  font-size: 13px;
   line-height: 1.6;
   color: #cbd5e1;
+}
+
+.team-size-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.team-size-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+
+.team-size-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.size-btn {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: #0f172a;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.size-btn:hover {
+  border-color: var(--accent);
+}
+
+.size-btn.active {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: var(--accent);
+  color: #bae6fd;
+  font-weight: 700;
 }
 
 .stage-cards {

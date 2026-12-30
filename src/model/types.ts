@@ -1,5 +1,5 @@
 /**
- * SNOW LOADER コア型定義
+ * SNOW LOADER パワーディフェンス コア型定義
  * DATA_FLOW.md の定義と1対1で対応するドメイン・UI状態モデル。
  */
 
@@ -9,26 +9,32 @@ export interface Vec2 {
   y: number;
 }
 
+/** 陣営区分 */
+export type TeamSide = "ALLY" | "ENEMY";
+
+/** クラスメイトの役割分担 */
+export type ClassmateRole = "THROWER" | "MAKER" | "WALL_BUILDER" | "WALL_REINFORCER";
+
+/** 編成人数パターン（4人版／5人版） */
+export type TeamSizeVariant = 4 | 5;
+
+/** 個人保管場所の水分・相状態 */
+export type StorageMoistureState = "DRY_POWDER" | "PACKABLE" | "MELTED" | "FROZEN_ICE";
+
 /** 雪質区分 */
 export type SnowQualityKind = "STANDARD" | "POWDER" | "WET";
 
-/** 圧縮・相転移後の雪玉の相 */
+/** 圧縮・状態遷移後の雪玉の相 */
 export type SnowballPhase = "CRUMBLE" | "LIGHT" | "OPTIMAL" | "HEAVY" | "ICE";
 
 /** ゲーム進行フェーズ */
 export type GamePhase = "TITLE" | "PLAYING" | "VICTORY" | "GAME_OVER";
 
 /** ゲームオーバー理由 */
-export type GameOverReason = "NONE" | "FOUL_ICE_BALL" | "ALLIES_WIPED";
+export type GameOverReason = "NONE" | "ALLY_CASTLE_FELL";
 
-/** プレイヤーが選択中の操作ツール */
-export type PlayerTool =
-  | "CRAFT"
-  | "WALL"
-  | "PRESS_MACHINE"
-  | "ROLLING_LANE"
-  | "STOVE"
-  | "FAN";
+/** プレイヤーが選択中の兵站管理ツール */
+export type PlayerTool = "SCOOP_AND_DISTRIBUTE" | "RUB_WARM" | "FAN_COOL";
 
 /** 空間パケット1セルの物理状態（4D_SpaceEngine 概念準拠） */
 export interface SpacePacketCell {
@@ -42,13 +48,13 @@ export interface SpacePacketCell {
   snowDepth: number;
   /** 局所吹雪運動量フロー P */
   windFlow: Vec2;
-  /** 設備による温度オフセット表示用 */
+  /** 設備による温度オフセット表示用（G3: 旧設備無効化のため通常0） */
   tempModifier: number;
-  /** 設備による湿度オフセット表示用 */
+  /** 設備による湿度オフセット表示用（G3: 旧設備無効化のため通常0） */
   humidityModifier: number;
 }
 
-/** プレイヤー作業エリア（手前）の空間パケットグリッド */
+/** プレイヤー作業エリア（手前下段）の空間パケットグリッド */
 export interface SpacePacketGrid {
   cols: number;
   rows: number;
@@ -63,12 +69,53 @@ export interface SpacePacketGrid {
   blizzardIntensity: number;
 }
 
+/** 個人保管場所スロットの矩形領域 */
+export interface StorageSlotBounds {
+  slotOrder: number;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** クラスメイト1人ごとの雪の保管場所 */
+export interface SnowStorage {
+  /** 現在の貯蔵量 (0 ~ maxCapacity) */
+  snowAmount: number;
+  /** 最大貯蔵容量 */
+  maxCapacity: number;
+  /** 保管雪の温度 (℃) */
+  temperatureC: number;
+  /** 保管雪の湿度 (0.0 ~ 1.0) */
+  humidity: number;
+  /** 擦り操作で蓄積された摩擦熱・内部振動エネルギー U_vib (0.0 ~ 1.5) */
+  vibrationEnergy: number;
+  /** 一度溶けたことがあるか（溶けた後に冷ますと凍結＝氷になる） */
+  hasMelted: boolean;
+  /** 現在の水分・相状態 */
+  moistureState: StorageMoistureState;
+}
+
+/** プレイヤーがフィールドからかき集めて運搬している生雪 */
+export interface CarrierState {
+  /** 配布可能な雪を保持しているか */
+  hasSnow: boolean;
+  /** 現在の運搬雪量 (0 ~ 100) */
+  snowAmount: number;
+  /** 運搬雪の加重平均気温 (℃) */
+  temperatureC: number;
+  /** 運搬雪の加重平均湿度 (0.0 ~ 1.0) */
+  humidity: number;
+  /** 現在の雪質分類 */
+  snowKind: SnowQualityKind;
+}
+
 /** 完成・供給される雪玉の物理パラメータ */
 export interface SnowballSpec {
   id: string;
   /** 相転移結果 */
   phase: SnowballPhase;
-  /** 密度 (0.0 ~ 1.5, 0.55~0.85が適正、1.05以上で氷玉) */
+  /** 密度 (0.0 ~ 1.5, 0.58~0.86が適正、1.05以上で氷玉) */
   density: number;
   /** 質量 (kg 相当: 0.1 ~ 1.2) */
   mass: number;
@@ -76,59 +123,70 @@ export interface SnowballSpec {
   dragCoeff: number;
   /** 品質スコア (0 ~ 100) */
   qualityScore: number;
-  /** 半径倍率（転がしレーンで大型化） */
+  /** 半径倍率 */
   sizeScale: number;
-  /** 生成元（手動 or 設備） */
-  source: "PLAYER" | "PRESS_MACHINE" | "ROLLING_LANE" | "EMERGENCY";
+  /** 生成元（無からの応急生成は廃止） */
+  source: "MAKER" | "PLAYER" | "PRESS_MACHINE" | "ROLLING_LANE";
 }
 
-/** プレイヤーが現在手元で握っている雪の加工状態 */
+/** 既存物理互換用の手元圧縮状態（レガシー API 用） */
 export interface CraftingState {
-  /** 雪を集めているか・保持しているか */
   hasSnow: boolean;
-  /** 集めた雪の量 (0 ~ 100) */
   snowAmount: number;
-  /** 手元雪の加重平均気温 (℃) */
   temperatureC: number;
-  /** 手元雪の加重平均湿度 (0.0 ~ 1.0) */
   humidity: number;
-  /** 現在長押し圧縮中か */
   isCompressing: boolean;
-  /** 圧縮時間 (秒) */
   compressSec: number;
-  /** 現在の密度 (0.0 ~ 1.5) */
   density: number;
-  /** 摩擦熱・内部振動エネルギー U_vib (0.0 ~ 1.5) */
   vibrationEnergy: number;
-  /** リアルタイム予測の相 */
   previewPhase: SnowballPhase;
-  /** リアルタイム予測の品質スコア (0 ~ 100) */
   previewQuality: number;
-  /** 現在の雪質ラベル */
   snowKind: SnowQualityKind;
 }
 
-/** 兵站クラフト設備種別 */
+/** 雪の城（両陣営の本丸・耐久がライフ） */
+export interface SnowCastle {
+  team: TeamSide;
+  /** クラス名（例: 3年2組、設定データで差し替え可能） */
+  className: string;
+  x: number;
+  y: number;
+  width: number;
+  hp: number;
+  maxHp: number;
+}
+
+/** 城前面の城壁区画（崩れた区画から城本体が狙われる2段構え） */
+export interface CastleWallSection {
+  id: string;
+  team: TeamSide;
+  /** 区画インデックス (0: 左, 1: 中央, 2: 右) */
+  slotIndex: number;
+  x: number;
+  y: number;
+  width: number;
+  hp: number;
+  maxHp: number;
+  /** 強化レベル (0 ~ 3) */
+  reinforceLevel: number;
+}
+
+/** 兵站自動化設備種別（G3 方針により本ラウンドでは無効化・型保持） */
 export type FacilityKind = "PRESS_MACHINE" | "ROLLING_LANE" | "STOVE" | "FAN";
 
-/** 配置された兵站設備 */
+/** 配置された兵站設備（G3 レガシー型保持） */
 export interface Facility {
   id: string;
   kind: FacilityKind;
-  /** ワールド座標 (論理座標: 0..1000 x 0..640) */
   x: number;
   y: number;
-  /** 動作タイマー (秒) */
   cooldownSec: number;
-  /** 動作周期 (秒) */
   intervalSec: number;
-  /** 転がしレーン上の成長中雪玉進捗 (0.0 ~ 1.0) */
   rollingProgress: number;
-  /** 現在の成長倍率 */
   rollingScale: number;
 }
 
-/** 設備カタログ項目 */
+/** 設備カタログ項目（G3 レガシー型保持） */
 export interface FacilityCatalogItem {
   kind: FacilityKind;
   name: string;
@@ -137,7 +195,7 @@ export interface FacilityCatalogItem {
   intervalSec: number;
 }
 
-/** 雪壁（バリケード） */
+/** 旧雪壁（G3 レガシー型保持） */
 export interface SnowWall {
   id: string;
   x: number;
@@ -147,32 +205,41 @@ export interface SnowWall {
   maxHp: number;
 }
 
-/** 前線AIユニット（味方／敵） */
+/** クラスメイトユニット（役割分担・個人保管場所を保持） */
 export interface CombatUnit {
   id: string;
-  team: "ALLY" | "ENEMY";
+  team: TeamSide;
+  role: ClassmateRole;
+  /** 陣営内での表示・保管場所スロット番号 (0..teamSize-1) */
+  slotOrder: number;
   name: string;
   x: number;
   y: number;
+  /** 担当定位置 X */
+  homeX: number;
   vx: number;
   hp: number;
   maxHp: number;
-  /** 投擲クールダウン (秒) */
-  throwCooldown: number;
+  /** 被弾による一時ダウン残り時間 (秒) */
+  downSec: number;
   /** ノックバック硬直タイマー (秒) */
   stunSec: number;
-  /** 味方が保持している供給雪玉キュー */
+  /** 投擲クールダウン (秒) */
+  throwCooldown: number;
+  /** 役割作業進捗 (0.0 ~ 1.0: 玉づくり/城壁構築/城壁強化) */
+  workProgress: number;
+  /** 投げる係が保持している受け取り済み雪玉キュー */
   ammoQueue: SnowballSpec[];
-  /** 反則退場フラグ */
-  isFouledOut: boolean;
+  /** 個人雪保管場所（貯蔵量・温度・溶け/凍結状態） */
+  storage: SnowStorage;
   /** キャラクターの見た目カラー */
   accentColor: string;
 }
 
-/** 飛翔中の雪玉（プレイヤーからのトス／前線AIの投擲） */
+/** 飛翔中の雪玉（作る係→投げる係パス／両陣営の投擲弾） */
 export interface Projectile {
   id: string;
-  kind: "TOSS_TO_ALLY" | "ALLY_SHOT" | "ENEMY_SHOT";
+  kind: "PASS_TO_THROWER" | "ALLY_SHOT" | "ENEMY_SHOT";
   x: number;
   y: number;
   vx: number;
@@ -182,16 +249,31 @@ export interface Projectile {
   vz: number;
   spec: SnowballSpec;
   targetUnitId?: string;
+  targetSlotIndex?: number;
   ageSec: number;
   maxAgeSec: number;
   /** 空中分解演出用 */
   crumbled: boolean;
+  /** 氷玉の諸刃判定済みフラグ（自軍城壁への実ダメージ二重適用防止） */
+  piercedOwnWall?: boolean;
+  /** 氷玉の敵城壁貫通済みフラグ（二重適用防止） */
+  piercedEnemyWall?: boolean;
 }
 
 /** 画面演出パーティクル */
 export interface VisualEffect {
   id: string;
-  kind: "HIT" | "CRUMBLE" | "KNOCKBACK" | "ICE_FOUL" | "WALL_BLOCK" | "TOSS_SPARK";
+  kind:
+    | "HIT"
+    | "CRUMBLE"
+    | "KNOCKBACK"
+    | "ICE_FRIENDLY_FIRE"
+    | "WALL_BLOCK"
+    | "WALL_BUILD"
+    | "CASTLE_HIT"
+    | "RUB_HEAT"
+    | "FAN_COOL"
+    | "PASS_SPARK";
   x: number;
   y: number;
   label?: string;
@@ -200,34 +282,41 @@ export interface VisualEffect {
   maxAgeSec: number;
 }
 
-/** ステージ定義 */
+/** クラス対抗ステージ定義（相手クラス名・人数・環境差を設定データで差し替え可能） */
 export interface StageConfig {
   id: string;
   order: number;
   title: string;
   subtitle: string;
+  /** 自軍クラス名（例: 3年2組） */
+  allyClassName: string;
+  /** 敵クラス名（例: 3年1組） */
+  enemyClassName: string;
+  /** 編成人数パターン（4人版 / 5人版） */
+  teamSize: TeamSizeVariant;
+  /** 両軍の雪の城の最大耐久 */
+  castleMaxHp: number;
+  /** 城壁区画の初期最大耐久 */
+  wallBaseMaxHp: number;
+  /** 敵クラス簡易兵站AIの判断間隔 (秒) */
+  enemyLogisticsInterval: number;
   snowKind: SnowQualityKind;
   ambientTempC: number;
   ambientHumidity: number;
   baseWind: Vec2;
   blizzardIntensity: number;
   initialSnowDepth: number;
-  initialSnowStock: number;
-  allyCount: number;
-  enemyWaveCount: number;
-  enemyHp: number;
-  enemyThrowInterval: number;
   /** ステージ攻略のヒント */
   strategyHint: string;
 }
 
 /** スコア内訳 */
 export interface ScoreBreakdown {
-  defeatedEnemies: number;
-  defeatPoints: number;
+  castleDamageDealt: number;
+  damagePoints: number;
   averageQuality: number;
   qualityPoints: number;
-  noDamageNoFoulBonus: number;
+  castleIntegrityBonus: number;
   totalScore: number;
 }
 
@@ -246,26 +335,32 @@ export interface GameUiState {
   stage: StageConfig;
   stages: StageConfig[];
   highScores: Record<string, number>;
+  teamSize: TeamSizeVariant;
+  teamSizeOverride: TeamSizeVariant | null;
   elapsedSec: number;
   packets: SpacePacketGrid;
-  crafting: CraftingState;
-  snowStock: number;
+  carrier: CarrierState;
   selectedTool: PlayerTool;
+  allyCastle: SnowCastle;
+  enemyCastle: SnowCastle;
+  allyWalls: CastleWallSection[];
+  enemyWalls: CastleWallSection[];
   allies: CombatUnit[];
   enemies: CombatUnit[];
-  remainingEnemySpawns: number;
   projectiles: Projectile[];
+  /** G3 無効化のため常に空配列 */
   facilities: Facility[];
-  walls: SnowWall[];
   effects: VisualEffect[];
   notifications: BattleNotification[];
   stats: {
-    defeatedEnemies: number;
-    totalEnemies: number;
-    suppliedCount: number;
+    craftedCount: number;
+    thrownCount: number;
     averageQuality: number;
-    allyDamageTaken: number;
-    foulOccurred: boolean;
+    friendlyWallDamage: number;
+    wallsBuilt: number;
+    wallsReinforced: number;
+    castleDamageDealt: number;
+    allyCastleDamageTaken: number;
   };
   scoreBreakdown: ScoreBreakdown;
   soundMuted: boolean;

@@ -1,23 +1,23 @@
-import { WORK_AREA_BOUNDS } from "../model/SpacePacketEngine.js";
+import { hitTestStorageSlot, WORK_AREA_BOUNDS } from "../model/SpacePacketEngine.js";
 import { GameViewModel } from "../viewmodel/GameViewModel.js";
 import { CANVAS_HEIGHT, CANVAS_WIDTH, PointerOverlayState } from "./GameCanvasRenderer.js";
 import { SoundSynthesizer } from "./SoundSynthesizer.js";
 
 /**
- * プレイヤーの直感操作（雪かきドラッグ・長押し圧縮・フリックトス・設備配置）を
- * ViewModel のアクションへ変換するコントローラー。
+ * 兵站管理操作（雪かき収集・保管場所への配布・擦って加温/融解・うちわで冷却/凍結）を
+ * ViewModel のアクションへ変換する入力コントローラー。
  */
 export class InputController {
   public readonly pointer: PointerOverlayState = {
     x: 500,
-    y: 480,
+    y: 520,
     isDown: false,
     dragStartX: 500,
-    dragStartY: 480,
+    dragStartY: 520,
   };
 
-  private lastScoopX = 0;
-  private lastScoopY = 0;
+  private lastActionX = 0;
+  private lastActionY = 0;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -36,33 +36,40 @@ export class InputController {
       this.pointer.isDown = true;
       this.pointer.dragStartX = pos.x;
       this.pointer.dragStartY = pos.y;
-      this.lastScoopX = pos.x;
-      this.lastScoopY = pos.y;
+      this.lastActionX = pos.x;
+      this.lastActionY = pos.y;
 
       this.canvas.setPointerCapture(e.pointerId);
 
       const state = this.viewModel.getUiState();
       if (state.phase !== "PLAYING") return;
 
-      // ビルドツール選択時はタップ／クリックで配置
-      if (state.selectedTool !== "CRAFT") {
-        this.viewModel.placeSelectedBuild(pos.x, pos.y);
-        return;
-      }
+      const slotOrder = hitTestStorageSlot(pos.x, pos.y, state.teamSize);
 
-      // CRAFTモード：
-      // 前線エリアをクリックし、かつ手元に雪玉がある場合はその位置の味方へトス
-      if (pos.y < WORK_AREA_BOUNDS.top && state.crafting.hasSnow) {
-        this.viewModel.tossCraftedSnowball(500, 360, pos.x);
-        return;
-      }
-
-      // 作業エリアを押し始めた場合：まず少量かき集めつつ長押し圧縮を開始
-      if (pos.y >= WORK_AREA_BOUNDS.top) {
-        if (!state.crafting.hasSnow || state.crafting.snowAmount < 75) {
-          this.viewModel.scoopAt(pos.x, pos.y, 24);
+      if (state.selectedTool === "RUB_WARM") {
+        if (slotOrder >= 0) {
+          this.viewModel.rubAt(pos.x, pos.y, 12);
         }
-        this.viewModel.beginCompression();
+        return;
+      }
+
+      if (state.selectedTool === "FAN_COOL") {
+        if (slotOrder >= 0) {
+          this.viewModel.fanAt(pos.x, pos.y, 0.55);
+        }
+        return;
+      }
+
+      // SCOOP_AND_DISTRIBUTE モード:
+      // 保管場所をクリックしたときに運搬雪があれば即配布
+      if (slotOrder >= 0 && state.carrier.hasSnow) {
+        this.viewModel.distributeAt(pos.x, pos.y);
+        return;
+      }
+
+      // 下段の雪かきグリッドを押し始めたら雪を採取
+      if (pos.y >= WORK_AREA_BOUNDS.top && pos.y <= WORK_AREA_BOUNDS.bottom) {
+        this.viewModel.scoopAt(pos.x, pos.y, 20);
       }
     });
 
@@ -73,20 +80,37 @@ export class InputController {
 
       if (!this.pointer.isDown) return;
       const state = this.viewModel.getUiState();
-      if (state.phase !== "PLAYING" || state.selectedTool !== "CRAFT") return;
+      if (state.phase !== "PLAYING") return;
 
-      // 作業エリア内の横・下ドラッグで雪かき収集（余剰雪ストックも貯まる）
-      if (pos.y >= WORK_AREA_BOUNDS.top) {
-        const moved = Math.hypot(pos.x - this.lastScoopX, pos.y - this.lastScoopY);
-        if (moved >= 22) {
-          this.viewModel.scoopAt(pos.x, pos.y, 16);
-          this.lastScoopX = pos.x;
-          this.lastScoopY = pos.y;
-          // まだ圧縮開始していなければ開始
-          if (!state.crafting.isCompressing && this.viewModel.getUiState().crafting.hasSnow) {
-            this.viewModel.beginCompression();
-          }
+      const moved = Math.hypot(pos.x - this.lastActionX, pos.y - this.lastActionY);
+
+      if (state.selectedTool === "RUB_WARM") {
+        if (moved >= 10 && hitTestStorageSlot(pos.x, pos.y, state.teamSize) >= 0) {
+          this.viewModel.rubAt(pos.x, pos.y, moved);
+          this.lastActionX = pos.x;
+          this.lastActionY = pos.y;
         }
+        return;
+      }
+
+      if (state.selectedTool === "FAN_COOL") {
+        if (moved >= 22 && hitTestStorageSlot(pos.x, pos.y, state.teamSize) >= 0) {
+          this.viewModel.fanAt(pos.x, pos.y, 0.45);
+          this.lastActionX = pos.x;
+          this.lastActionY = pos.y;
+        }
+        return;
+      }
+
+      // 雪かきドラッグ収集
+      if (
+        moved >= 20 &&
+        pos.y >= WORK_AREA_BOUNDS.top &&
+        pos.y <= WORK_AREA_BOUNDS.bottom
+      ) {
+        this.viewModel.scoopAt(pos.x, pos.y, 16);
+        this.lastActionX = pos.x;
+        this.lastActionY = pos.y;
       }
     });
 
@@ -97,51 +121,30 @@ export class InputController {
       this.pointer.isDown = false;
 
       const state = this.viewModel.getUiState();
-      if (state.phase !== "PLAYING" || state.selectedTool !== "CRAFT") return;
+      if (state.phase !== "PLAYING") return;
 
-      // 上方向へスワイプ／フリック（開始点より 45px 以上上、または前線エリアで離した）したらトス！
-      const dy = this.pointer.dragStartY - pos.y;
-      if (state.crafting.hasSnow && (dy >= 45 || pos.y < WORK_AREA_BOUNDS.top)) {
-        this.viewModel.tossCraftedSnowball(
-          this.pointer.dragStartX,
-          Math.max(WORK_AREA_BOUNDS.top, this.pointer.dragStartY),
-          pos.x
-        );
-      } else {
-        this.viewModel.endCompression();
+      // 雪かきからそのまま上段の保管場所へドラッグ＆ドロップして配布
+      if (
+        state.selectedTool === "SCOOP_AND_DISTRIBUTE" &&
+        state.carrier.hasSnow &&
+        hitTestStorageSlot(pos.x, pos.y, state.teamSize) >= 0
+      ) {
+        this.viewModel.distributeAt(pos.x, pos.y);
       }
     });
 
     this.canvas.addEventListener("pointercancel", () => {
       this.pointer.isDown = false;
-      this.viewModel.endCompression();
     });
 
-    // キーボードショートカット（PCテストプレイの快適性向上）
+    // キーボードショートカット（[1] 雪かき&配布 / [2] 擦る / [3] うちわ）
     window.addEventListener("keydown", (e) => {
       const state = this.viewModel.getUiState();
       if (state.phase !== "PLAYING") return;
 
-      if (e.key === "1") this.viewModel.selectTool("CRAFT");
-      else if (e.key === "2") this.viewModel.selectTool("WALL");
-      else if (e.key === "3") this.viewModel.selectTool("PRESS_MACHINE");
-      else if (e.key === "4") this.viewModel.selectTool("ROLLING_LANE");
-      else if (e.key === "5") this.viewModel.selectTool("STOVE");
-      else if (e.key === "6") this.viewModel.selectTool("FAN");
-      else if (e.code === "Space" && !e.repeat && state.crafting.hasSnow) {
-        e.preventDefault();
-        this.sound.unlock();
-        this.viewModel.beginCompression();
-      }
-    });
-
-    window.addEventListener("keyup", (e) => {
-      if (e.code === "Space") {
-        const state = this.viewModel.getUiState();
-        if (state.phase === "PLAYING" && state.crafting.hasSnow) {
-          this.viewModel.tossCraftedSnowball(500, 420, this.pointer.x);
-        }
-      }
+      if (e.key === "1") this.viewModel.selectTool("SCOOP_AND_DISTRIBUTE");
+      else if (e.key === "2") this.viewModel.selectTool("RUB_WARM");
+      else if (e.key === "3") this.viewModel.selectTool("FAN_COOL");
     });
   }
 
