@@ -1,23 +1,32 @@
-import { hitTestStorageSlot, WORK_AREA_BOUNDS } from "../model/SpacePacketEngine.js";
+import { PlayerTool } from "../model/types.js";
 import { GameViewModel } from "../viewmodel/GameViewModel.js";
-import { CANVAS_HEIGHT, CANVAS_WIDTH, PointerOverlayState } from "./GameCanvasRenderer.js";
 import { SoundSynthesizer } from "./SoundSynthesizer.js";
 
+const MOUSE_SENSITIVITY = 0.0024; // 仮置き (rad/px)
+const KEY_TURN_SPEED = 1.8; // 仮置き (rad/s)
+const HOLD_ACTION_INTERVAL = 0.14; // 長押し時の連続作業間隔 (秒)
+const TOOL_ORDER: PlayerTool[] = [
+  "SCOOP_AND_DISTRIBUTE",
+  "RUB_WARM",
+  "FAN_COOL",
+  "AIM_THROW",
+];
+
 /**
- * 兵站管理操作（雪かき収集・保管場所への配布・擦って加温/融解・うちわで冷却/凍結）を
- * ViewModel のアクションへ変換する入力コントローラー。
+ * 一人称視点入力コントローラー（マウス／キーボード前提・タッチ操作は次ラウンド送り）
+ * - クリックで Pointer Lock 試行（解除中／非対応環境では右ドラッグ・Q/Eキーで回転）
+ * - WASD / 矢印キーで歩行移動
+ * - [1..4] またはマウスホイールでツール切替
+ * - 左ボタンで視線先作業（[4]時はチャージ投擲）、右ボタン / Space / F で即時チャージ投擲
  */
 export class InputController {
-  public readonly pointer: PointerOverlayState = {
-    x: 500,
-    y: 520,
-    isDown: false,
-    dragStartX: 500,
-    dragStartY: 520,
-  };
-
-  private lastActionX = 0;
-  private lastActionY = 0;
+  private readonly pressedKeys = new Set<string>();
+  private isRightDragging = false;
+  private isLeftHolding = false;
+  private isKeyCharging = false;
+  private lastDragX = 0;
+  private lastDragY = 0;
+  private holdTimer = 0;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -27,134 +36,187 @@ export class InputController {
     this.bindEvents();
   }
 
+  /** 毎フレーム呼び出し：Q/E 旋回・WASD 移動ベクトル・左ボタン長押し連続作業を処理 */
+  public update(dt: number): void {
+    const state = this.viewModel.getUiState();
+    if (state.phase !== "PLAYING") return;
+
+    let forward = 0;
+    let right = 0;
+    if (this.pressedKeys.has("KeyW") || this.pressedKeys.has("ArrowUp")) forward += 1;
+    if (this.pressedKeys.has("KeyS") || this.pressedKeys.has("ArrowDown")) forward -= 1;
+    if (this.pressedKeys.has("KeyD") || this.pressedKeys.has("ArrowRight")) right += 1;
+    if (this.pressedKeys.has("KeyA") || this.pressedKeys.has("ArrowLeft")) right -= 1;
+    this.viewModel.setPlayerMove(forward, right);
+
+    let turn = 0;
+    if (this.pressedKeys.has("KeyQ")) turn -= 1;
+    if (this.pressedKeys.has("KeyE")) turn += 1;
+    if (turn !== 0) {
+      this.viewModel.rotatePlayer(turn * KEY_TURN_SPEED * dt, 0);
+    }
+
+    if (this.isLeftHolding && state.selectedTool !== "AIM_THROW") {
+      this.holdTimer -= dt;
+      if (this.holdTimer <= 0) {
+        this.holdTimer = HOLD_ACTION_INTERVAL;
+        this.viewModel.useFocusedTarget(0.32);
+      }
+    }
+  }
+
   private bindEvents(): void {
+    this.canvas.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+    });
+
+    document.addEventListener("pointerlockchange", () => {
+      const locked = document.pointerLockElement === this.canvas;
+      this.viewModel.setPointerLocked(locked);
+    });
+
     this.canvas.addEventListener("pointerdown", (e) => {
       this.sound.unlock();
-      const pos = this.toLogicalCoords(e);
-      this.pointer.x = pos.x;
-      this.pointer.y = pos.y;
-      this.pointer.isDown = true;
-      this.pointer.dragStartX = pos.x;
-      this.pointer.dragStartY = pos.y;
-      this.lastActionX = pos.x;
-      this.lastActionY = pos.y;
-
-      this.canvas.setPointerCapture(e.pointerId);
-
       const state = this.viewModel.getUiState();
       if (state.phase !== "PLAYING") return;
 
-      const slotOrder = hitTestStorageSlot(pos.x, pos.y, state.teamSize);
+      // 右クリック：即時チャージ投擲（非ロック時はドラッグ視点移動にも併用）
+      if (e.button === 2) {
+        this.isRightDragging = true;
+        this.lastDragX = e.clientX;
+        this.lastDragY = e.clientY;
+        this.viewModel.startPlayerThrowCharge();
+        return;
+      }
 
-      if (state.selectedTool === "RUB_WARM") {
-        if (slotOrder >= 0) {
-          this.viewModel.rubAt(pos.x, pos.y, 12);
+      if (e.button === 0) {
+        // キャンバスクリックで Pointer Lock を試行（非対応環境・拒否時は無視）
+        if (document.pointerLockElement !== this.canvas && typeof this.canvas.requestPointerLock === "function") {
+          try {
+            const p = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+            if (p && typeof p.catch === "function") {
+              p.catch(() => {});
+            }
+          } catch {
+            // Pointer Lock 非対応時はドラッグ/QE操作へフォールバック
+          }
         }
-        return;
-      }
 
-      if (state.selectedTool === "FAN_COOL") {
-        if (slotOrder >= 0) {
-          this.viewModel.fanAt(pos.x, pos.y, 0.55);
+        this.isLeftHolding = true;
+        this.lastDragX = e.clientX;
+        this.lastDragY = e.clientY;
+
+        if (state.selectedTool === "AIM_THROW") {
+          this.viewModel.startPlayerThrowCharge();
+        } else {
+          this.holdTimer = HOLD_ACTION_INTERVAL;
+          this.viewModel.useFocusedTarget(0.45);
         }
-        return;
-      }
-
-      // SCOOP_AND_DISTRIBUTE モード:
-      // 保管場所をクリックしたときに運搬雪があれば即配布
-      if (slotOrder >= 0 && state.carrier.hasSnow) {
-        this.viewModel.distributeAt(pos.x, pos.y);
-        return;
-      }
-
-      // 下段の雪かきグリッドを押し始めたら雪を採取
-      if (pos.y >= WORK_AREA_BOUNDS.top && pos.y <= WORK_AREA_BOUNDS.bottom) {
-        this.viewModel.scoopAt(pos.x, pos.y, 20);
       }
     });
 
-    this.canvas.addEventListener("pointermove", (e) => {
-      const pos = this.toLogicalCoords(e);
-      this.pointer.x = pos.x;
-      this.pointer.y = pos.y;
-
-      if (!this.pointer.isDown) return;
+    window.addEventListener("pointermove", (e) => {
       const state = this.viewModel.getUiState();
       if (state.phase !== "PLAYING") return;
 
-      const moved = Math.hypot(pos.x - this.lastActionX, pos.y - this.lastActionY);
-
-      if (state.selectedTool === "RUB_WARM") {
-        if (moved >= 10 && hitTestStorageSlot(pos.x, pos.y, state.teamSize) >= 0) {
-          this.viewModel.rubAt(pos.x, pos.y, moved);
-          this.lastActionX = pos.x;
-          this.lastActionY = pos.y;
+      if (document.pointerLockElement === this.canvas) {
+        const dx = e.movementX || 0;
+        const dy = e.movementY || 0;
+        if (dx !== 0 || dy !== 0) {
+          this.viewModel.rotatePlayer(dx * MOUSE_SENSITIVITY, -dy * MOUSE_SENSITIVITY);
         }
         return;
       }
 
-      if (state.selectedTool === "FAN_COOL") {
-        if (moved >= 22 && hitTestStorageSlot(pos.x, pos.y, state.teamSize) >= 0) {
-          this.viewModel.fanAt(pos.x, pos.y, 0.45);
-          this.lastActionX = pos.x;
-          this.lastActionY = pos.y;
+      // 非ロック時: 右ドラッグまたは対象外左ドラッグで視点回転
+      if (this.isRightDragging || (this.isLeftHolding && state.player.focusTarget.kind === "NONE" && state.selectedTool !== "RUB_WARM")) {
+        const dx = e.clientX - this.lastDragX;
+        const dy = e.clientY - this.lastDragY;
+        this.lastDragX = e.clientX;
+        this.lastDragY = e.clientY;
+        if (Math.abs(dx) > 0 || Math.abs(dy) > 0) {
+          this.viewModel.rotatePlayer(dx * MOUSE_SENSITIVITY * 1.4, -dy * MOUSE_SENSITIVITY * 1.4);
         }
-        return;
-      }
-
-      // 雪かきドラッグ収集
-      if (
-        moved >= 20 &&
-        pos.y >= WORK_AREA_BOUNDS.top &&
-        pos.y <= WORK_AREA_BOUNDS.bottom
-      ) {
-        this.viewModel.scoopAt(pos.x, pos.y, 16);
-        this.lastActionX = pos.x;
-        this.lastActionY = pos.y;
+      } else if (this.isLeftHolding && state.selectedTool === "RUB_WARM") {
+        // マウス往復でこすり強度を上乗せ
+        const moved = Math.hypot(e.clientX - this.lastDragX, e.clientY - this.lastDragY);
+        if (moved >= 18) {
+          this.lastDragX = e.clientX;
+          this.lastDragY = e.clientY;
+          this.viewModel.useFocusedTarget(Math.min(0.85, moved / 36));
+        }
       }
     });
 
-    this.canvas.addEventListener("pointerup", (e) => {
-      const pos = this.toLogicalCoords(e);
-      this.pointer.x = pos.x;
-      this.pointer.y = pos.y;
-      this.pointer.isDown = false;
-
+    window.addEventListener("pointerup", (e) => {
       const state = this.viewModel.getUiState();
-      if (state.phase !== "PLAYING") return;
 
-      // 雪かきからそのまま上段の保管場所へドラッグ＆ドロップして配布
-      if (
-        state.selectedTool === "SCOOP_AND_DISTRIBUTE" &&
-        state.carrier.hasSnow &&
-        hitTestStorageSlot(pos.x, pos.y, state.teamSize) >= 0
-      ) {
-        this.viewModel.distributeAt(pos.x, pos.y);
+      if (e.button === 2) {
+        this.isRightDragging = false;
+        if (state.phase === "PLAYING" && state.player.isChargingThrow) {
+          this.viewModel.releasePlayerThrow();
+        }
+        return;
+      }
+
+      if (e.button === 0) {
+        this.isLeftHolding = false;
+        if (state.phase === "PLAYING" && state.selectedTool === "AIM_THROW" && state.player.isChargingThrow) {
+          this.viewModel.releasePlayerThrow();
+        }
       }
     });
 
-    this.canvas.addEventListener("pointercancel", () => {
-      this.pointer.isDown = false;
-    });
+    this.canvas.addEventListener(
+      "wheel",
+      (e) => {
+        const state = this.viewModel.getUiState();
+        if (state.phase !== "PLAYING") return;
+        e.preventDefault();
+        const curIdx = TOOL_ORDER.indexOf(state.selectedTool);
+        const dir = e.deltaY >= 0 ? 1 : -1;
+        const nextIdx = (curIdx + dir + TOOL_ORDER.length) % TOOL_ORDER.length;
+        this.viewModel.selectTool(TOOL_ORDER[nextIdx]);
+      },
+      { passive: false }
+    );
 
-    // キーボードショートカット（[1] 雪かき&配布 / [2] 擦る / [3] うちわ）
     window.addEventListener("keydown", (e) => {
       const state = this.viewModel.getUiState();
       if (state.phase !== "PLAYING") return;
 
-      if (e.key === "1") this.viewModel.selectTool("SCOOP_AND_DISTRIBUTE");
-      else if (e.key === "2") this.viewModel.selectTool("RUB_WARM");
-      else if (e.key === "3") this.viewModel.selectTool("FAN_COOL");
-    });
-  }
+      this.pressedKeys.add(e.code);
 
-  private toLogicalCoords(e: PointerEvent): { x: number; y: number } {
-    const rect = this.canvas.getBoundingClientRect();
-    const scaleX = CANVAS_WIDTH / Math.max(1, rect.width);
-    const scaleY = CANVAS_HEIGHT / Math.max(1, rect.height);
-    return {
-      x: (e.clientX - rect.left) * scaleX,
-      y: (e.clientY - rect.top) * scaleY,
-    };
+      if (e.code === "Digit1") this.viewModel.selectTool("SCOOP_AND_DISTRIBUTE");
+      else if (e.code === "Digit2") this.viewModel.selectTool("RUB_WARM");
+      else if (e.code === "Digit3") this.viewModel.selectTool("FAN_COOL");
+      else if (e.code === "Digit4") this.viewModel.selectTool("AIM_THROW");
+      else if (e.code === "Escape" && state.player.isChargingThrow) {
+        this.viewModel.cancelPlayerThrowCharge();
+        this.isKeyCharging = false;
+      } else if ((e.code === "Space" || e.code === "KeyF") && !e.repeat) {
+        e.preventDefault();
+        this.sound.unlock();
+        if (this.viewModel.startPlayerThrowCharge()) {
+          this.isKeyCharging = true;
+        }
+      }
+    });
+
+    window.addEventListener("keyup", (e) => {
+      this.pressedKeys.delete(e.code);
+      if ((e.code === "Space" || e.code === "KeyF") && this.isKeyCharging) {
+        this.isKeyCharging = false;
+        this.viewModel.releasePlayerThrow();
+      }
+    });
+
+    window.addEventListener("blur", () => {
+      this.pressedKeys.clear();
+      this.isLeftHolding = false;
+      this.isRightDragging = false;
+      this.isKeyCharging = false;
+      this.viewModel.setPlayerMove(0, 0);
+    });
   }
 }

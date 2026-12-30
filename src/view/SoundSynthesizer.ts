@@ -48,6 +48,16 @@ export class SoundSynthesizer {
         this.playTone(now, "triangle", 820, 1420, 0.14, 0.12);
         this.playTone(now + 0.09, "sine", 1180, 1680, 0.18, 0.1);
         break;
+      case "CHARGE":
+        this.playTone(now, "sine", 260, 460, 0.18, 0.06);
+        break;
+      case "THROW":
+        this.playNoiseBurst(now, 0.1, 1400, 0.11);
+        this.playTone(now, "triangle", 420, 190, 0.12, 0.09);
+        break;
+      case "NO_AMMO":
+        this.playTone(now, "square", 150, 110, 0.08, 0.06);
+        break;
       case "CASTLE_HIT":
         this.playTone(now, "sawtooth", 140, 72, 0.18, 0.14);
         this.playNoiseBurst(now, 0.12, 480, 0.12);

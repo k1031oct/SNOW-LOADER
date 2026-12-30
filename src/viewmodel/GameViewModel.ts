@@ -1,4 +1,5 @@
 import { DeterministicPrng } from "../model/DeterministicPrng.js";
+import { FirstPersonController } from "../model/FirstPersonController.js";
 import { FrontlineAIController, getRoleLabel } from "../model/FrontlineAIController.js";
 import { SnowPhysicsEngine } from "../model/SnowPhysicsEngine.js";
 import {
@@ -12,6 +13,7 @@ import {
   CastleWallSection,
   CombatUnit,
   FacilityCatalogItem,
+  FirstPersonPlayerState,
   GameOverReason,
   GamePhase,
   GameUiState,
@@ -34,6 +36,9 @@ export type SoundCue =
   | "FAN"
   | "MELT"
   | "FREEZE"
+  | "CHARGE"
+  | "THROW"
+  | "NO_AMMO"
   | "CASTLE_HIT"
   | "HIT"
   | "KNOCKBACK"
@@ -57,6 +62,7 @@ export class GameViewModel {
   private readonly spaceEngine = new SpacePacketEngine();
   private readonly physicsEngine = new SnowPhysicsEngine();
   private readonly frontlineAI = new FrontlineAIController(this.physicsEngine);
+  private readonly fpController = new FirstPersonController();
 
   private phase: GamePhase = "TITLE";
   private gameOverReason: GameOverReason = "NONE";
@@ -67,6 +73,7 @@ export class GameViewModel {
   private packets: SpacePacketGrid;
   private carrier: CarrierState;
   private selectedTool: PlayerTool = "SCOOP_AND_DISTRIBUTE";
+  private player: FirstPersonPlayerState;
 
   private allyCastle: SnowCastle;
   private enemyCastle: SnowCastle;
@@ -111,6 +118,7 @@ export class GameViewModel {
     this.enemyWalls = initial.enemyWalls;
     this.allies = initial.allies;
     this.enemies = initial.enemies;
+    this.player = this.fpController.createInitialState();
   }
 
   /** UI状態の購読登録 */
@@ -159,6 +167,7 @@ export class GameViewModel {
       this.stage.ambientHumidity
     );
     this.selectedTool = "SCOOP_AND_DISTRIBUTE";
+    this.player = this.fpController.createInitialState();
     this.projectiles = [];
     this.effects = [];
     this.notifications = [];
@@ -190,19 +199,140 @@ export class GameViewModel {
       "INFO"
     );
     this.pushNotice(this.stage.strategyHint, "INFO");
+    this.player.focusTarget = this.fpController.computeFocusTarget(
+      this.player,
+      this.spaceEngine,
+      this.packets,
+      this.allies,
+      this.teamSize
+    );
     this.emitState();
   }
 
   /** タイトル画面へ戻る */
   public returnToTitle(): void {
+    this.fpController.cancelThrowCharge(this.player, this.allies);
+    this.fpController.setMoveInput(this.player, 0, 0);
+    this.player.pointerLocked = false;
     this.phase = "TITLE";
     this.emitState();
   }
 
-  /** プレイヤーの兵站管理ツールを切り替える */
+  /** プレイヤーの兵站・投擲ツールを切り替える */
   public selectTool(tool: PlayerTool): void {
+    if (tool !== "AIM_THROW" && this.player.isChargingThrow) {
+      this.fpController.cancelThrowCharge(this.player, this.allies);
+    }
     this.selectedTool = tool;
     this.emitState();
+  }
+
+  /** 一人称移動入力を設定する（WASD / 矢印キー） */
+  public setPlayerMove(forward: number, right: number): void {
+    this.fpController.setMoveInput(this.player, forward, right);
+  }
+
+  /** 一人称視線角を回転させる（マウス移動 / Q・E） */
+  public rotatePlayer(deltaYaw: number, deltaPitch: number): void {
+    if (this.phase !== "PLAYING") return;
+    this.fpController.rotateCamera(this.player, deltaYaw, deltaPitch);
+    this.player.focusTarget = this.fpController.computeFocusTarget(
+      this.player,
+      this.spaceEngine,
+      this.packets,
+      this.allies,
+      this.teamSize
+    );
+  }
+
+  /** Pointer Lock 状態を更新する */
+  public setPointerLocked(locked: boolean): void {
+    this.player.pointerLocked = locked;
+    this.emitState();
+  }
+
+  /** 視線フォーカス先へ現在選択中のツールを実行する */
+  public useFocusedTarget(intensity = 0.5): boolean {
+    if (this.phase !== "PLAYING") return false;
+    const focus = this.player.focusTarget;
+
+    if (this.selectedTool === "SCOOP_AND_DISTRIBUTE") {
+      if (focus.kind === "SNOW_CELL") {
+        return this.scoopAt(focus.hitX, focus.hitY, 20);
+      }
+      if (focus.kind === "STORAGE") {
+        if (this.carrier.hasSnow) {
+          return this.distributeToStorage(focus.slotOrder);
+        }
+        this.pushNotice("運搬雪がありません。雪面を見て左クリックで集めよう。", "INFO");
+        this.fpController.triggerHandAction(this.player, "SCOOP", 0.24);
+        this.emitState();
+        return false;
+      }
+      return false;
+    }
+
+    if (this.selectedTool === "RUB_WARM") {
+      if (focus.kind === "STORAGE") {
+        return this.rubStorage(focus.slotOrder, intensity);
+      }
+      this.fpController.triggerHandAction(this.player, "RUB", 0.25);
+      this.emitState();
+      return false;
+    }
+
+    if (this.selectedTool === "FAN_COOL") {
+      if (focus.kind === "STORAGE") {
+        return this.fanStorage(focus.slotOrder, intensity);
+      }
+      this.fpController.triggerHandAction(this.player, "FAN", 0.28);
+      this.emitState();
+      return false;
+    }
+
+    return false;
+  }
+
+  /** 一人称チャージ投擲を開始する（THROWER.ammoQueue から1球引き取り） */
+  public startPlayerThrowCharge(): boolean {
+    if (this.phase !== "PLAYING") return false;
+    const ok = this.fpController.beginThrowCharge(this.player, this.allies);
+    if (!ok) {
+      this.pushNotice("投擲用の雪玉がありません！作る係の保管箱へ雪を配ろう。", "WARN");
+      this.emitSound("NO_AMMO");
+      this.emitState();
+      return false;
+    }
+    this.emitSound("CHARGE");
+    this.emitState();
+    return true;
+  }
+
+  /** 一人称チャージ投擲をキャンセルして手元の雪玉を味方 THROWER へ返却する */
+  public cancelPlayerThrowCharge(): void {
+    this.fpController.cancelThrowCharge(this.player, this.allies);
+    this.emitState();
+  }
+
+  /** 一人称チャージ投擲を解放して発射する */
+  public releasePlayerThrow(): boolean {
+    if (this.phase !== "PLAYING") return false;
+    const proj = this.fpController.releaseThrowCharge(this.player);
+    if (!proj) return false;
+
+    this.projectiles.push(proj);
+    this.thrownCount += 1;
+    this.emitSound("THROW");
+    this.emitState();
+    return true;
+  }
+
+  /** 味方 THROWER の共有残弾数（手元保持分を含む）を返す */
+  public getAvailableAmmoCount(): number {
+    return (
+      this.fpController.countAvailableThrowerAmmo(this.allies) +
+      (this.player.heldBall ? 1 : 0)
+    );
   }
 
   /** 音声ミュートを切り替える */
@@ -228,6 +358,7 @@ export class GameViewModel {
     );
     if (added <= 0) return false;
 
+    this.fpController.triggerHandAction(this.player, "SCOOP", 0.36);
     this.emitSound("SCOOP");
     this.emitState();
     return true;
@@ -273,6 +404,7 @@ export class GameViewModel {
       "#38bdf8",
       0.65
     );
+    this.fpController.triggerHandAction(this.player, "DISTRIBUTE", 0.32);
     this.emitSound("DISTRIBUTE");
     this.emitState();
     return true;
@@ -294,6 +426,7 @@ export class GameViewModel {
     if (!unit || unit.storage.snowAmount <= 0) return false;
 
     const result = this.physicsEngine.rubStorage(unit.storage, intensity);
+    this.fpController.triggerHandAction(this.player, "RUB", 0.32);
     const slot = getStorageSlotBounds(unit.slotOrder, this.teamSize);
     this.pushEffect(
       "RUB_HEAT",
@@ -336,6 +469,7 @@ export class GameViewModel {
     if (!unit || unit.storage.snowAmount <= 0) return false;
 
     const result = this.physicsEngine.fanStorage(unit.storage, intensity);
+    this.fpController.triggerHandAction(this.player, "FAN", 0.34);
     const slot = getStorageSlotBounds(unit.slotOrder, this.teamSize);
     this.pushEffect(
       "FAN_COOL",
@@ -379,6 +513,16 @@ export class GameViewModel {
 
     // 1. 空間パケット更新（G3 旧設備は未呼び出しのため facilities=[]）
     this.spaceEngine.step(this.packets, [], this.elapsedSec, dt, this.stage.baseWind);
+
+    // 1.5 一人称プレイヤー状態（歩行・ボブ・チャージ・視線レイ）更新
+    this.fpController.step(
+      this.player,
+      this.spaceEngine,
+      this.packets,
+      this.allies,
+      this.teamSize,
+      dt
+    );
 
     // 2. クラス対抗対戦AI・役割行動・弾道・城壁・城更新
     const events = this.frontlineAI.step(
@@ -499,6 +643,11 @@ export class GameViewModel {
       packets: this.packets,
       carrier: { ...this.carrier },
       selectedTool: this.selectedTool,
+      player: {
+        ...this.player,
+        heldBall: this.player.heldBall ? { ...this.player.heldBall } : null,
+        focusTarget: { ...this.player.focusTarget },
+      },
       allyCastle: { ...this.allyCastle },
       enemyCastle: { ...this.enemyCastle },
       allyWalls: this.allyWalls,

@@ -9,6 +9,12 @@ import {
   WALL_BUILD_SNOW_COST,
   WALL_REINFORCE_SNOW_COST,
 } from "../src/model/FrontlineAIController.js";
+import {
+  FP_PLAYER_BOUNDS,
+  FP_PITCH_MAX,
+  FP_PITCH_MIN,
+  FirstPersonController,
+} from "../src/model/FirstPersonController.js";
 import { SnowPhysicsEngine } from "../src/model/SnowPhysicsEngine.js";
 import { WORK_AREA_BOUNDS } from "../src/model/SpacePacketEngine.js";
 import { Projectile } from "../src/model/types.js";
@@ -362,4 +368,163 @@ test("城壁の構築・強化、2段構え防御（開口区画から城本体�
   }
   assert.equal(vmLose.getUiState().phase, "GAME_OVER", "自軍城陥落で敗北になること");
   assert.equal(vmLose.getUiState().gameOverReason, "ALLY_CASTLE_FELL");
+});
+
+test("一人称プレイヤーのWASD歩行移動（Yaw基準・自陣境界クランプ）と視点回転（Pitchクランプ）が機能する", () => {
+  const repo = new StageDataRepository();
+  const vm = new GameViewModel(repo);
+  vm.startStage("stage_1_standard", 601, { teamSize: 4, enemyLogisticsInterval: 99 });
+
+  const startX = vm.getUiState().player.x;
+  const startY = vm.getUiState().player.y;
+
+  // 北向き(yaw=0)で前進(W) → y減少、右移動(D) → x増加
+  vm.setPlayerMove(1, 0);
+  for (let i = 0; i < 10; i++) vm.tick(0.05);
+  assert.ok(vm.getUiState().player.y < startY, "北向き前進でy座標が減少すること");
+
+  vm.setPlayerMove(0, 1);
+  for (let i = 0; i < 10; i++) vm.tick(0.05);
+  assert.ok(vm.getUiState().player.x > startX, "北向き右移動でx座標が増加すること");
+
+  // 境界クランプ確認（極端に走っても自陣範囲外に出ない）
+  vm.setPlayerMove(1, 0);
+  for (let i = 0; i < 120; i++) vm.tick(0.05);
+  assert.ok(vm.getUiState().player.y >= FP_PLAYER_BOUNDS.minY, "自軍壁より前へ抜けないこと");
+
+  vm.setPlayerMove(-1, -1);
+  for (let i = 0; i < 200; i++) vm.tick(0.05);
+  assert.ok(vm.getUiState().player.y <= FP_PLAYER_BOUNDS.maxY, "下端境界を超えないこと");
+  assert.ok(vm.getUiState().player.x >= FP_PLAYER_BOUNDS.minX, "左端境界を超えないこと");
+
+  // 視点回転 Pitch クランプ確認
+  vm.rotatePlayer(0.2, 5.0);
+  assert.equal(vm.getUiState().player.pitch, FP_PITCH_MAX);
+  vm.rotatePlayer(-0.2, -10.0);
+  assert.equal(vm.getUiState().player.pitch, FP_PITCH_MIN);
+});
+
+test("一人称視線レイキャストで雪セル採取→個人保管木箱へ配布→こする融解→扇ぐ氷結が機能する", () => {
+  const repo = new StageDataRepository();
+  const vm = new GameViewModel(repo);
+  vm.startStage("stage_1_standard", 602, { teamSize: 4 });
+
+  // 足元の雪セル（8×3）へ視線を下げてフォーカスし、採取を実行
+  vm.setPlayerMove(0, 0);
+  vm.rotatePlayer(0, -0.75);
+  let focus = vm.getUiState().player.focusTarget;
+  assert.equal(focus.kind, "SNOW_CELL", "足元を見下ろすと雪セルがフォーカスされること");
+
+  vm.selectTool("SCOOP_AND_DISTRIBUTE");
+  assert.equal(vm.useFocusedTarget(), true, "視線先雪セルから採取できること");
+  assert.equal(vm.useFocusedTarget(), true, "追加採取できること");
+  assert.ok(vm.getUiState().carrier.snowAmount >= 35);
+
+  // 作る係（slotOrder=1）の個人保管木箱方向を向いてフォーカスし、配布→こする→扇ぐ
+  const maker = vm.getUiState().allies.find((u) => u.role === "MAKER")!;
+  // 初期位置 x=500, y=495 から slotOrder=1（x約390, y約394）方向を向く
+  vm.rotatePlayer(-0.82, 0.56);
+  focus = vm.getUiState().player.focusTarget;
+  assert.equal(focus.kind, "STORAGE", "個人保管木箱を見つめるとSTORAGEがフォーカスされること");
+  if (focus.kind !== "STORAGE") return;
+
+  const targetSlot = focus.slotOrder;
+  const targetAlly = vm.getUiState().allies.find((u) => u.slotOrder === targetSlot)!;
+  assert.equal(vm.useFocusedTarget(), true, "視線先の個人保管木箱へ配布できること");
+  assert.ok(targetAlly.storage.snowAmount >= 35);
+
+  // こする（融解まで）
+  vm.selectTool("RUB_WARM");
+  for (let i = 0; i < 14; i++) {
+    vm.useFocusedTarget(0.8);
+  }
+  assert.equal(targetAlly.storage.hasMelted, true, "一人称の視線こすり操作で融解すること");
+  assert.equal(targetAlly.storage.moistureState, "MELTED");
+
+  // 扇ぐ（凍結＝氷結まで）
+  vm.selectTool("FAN_COOL");
+  for (let i = 0; i < 12; i++) {
+    vm.useFocusedTarget(0.8);
+  }
+  assert.equal(targetAlly.storage.moistureState, "FROZEN_ICE", "溶けた雪を扇いで氷結すること");
+  assert.ok(maker.id.length > 0);
+});
+
+test("狙って投げるチャージ投擲は雪の流れ一本化を守り、強弱初速差と氷玉諸刃が機能する", () => {
+  const repo = new StageDataRepository();
+  const vm = new GameViewModel(repo);
+  vm.startStage("stage_1_standard", 603, { teamSize: 4, enemyLogisticsInterval: 99 });
+
+  // 1. 弾薬0の初期状態では無から玉を作れない
+  assert.equal(vm.getAvailableAmmoCount(), 0);
+  assert.equal(vm.startPlayerThrowCharge(), false, "弾切れ時はチャージ投擲不可");
+  assert.equal(vm.getUiState().player.heldBall, null);
+
+  // 2. 弱チャージと強チャージの初速差を直接確認
+  const fp = new FirstPersonController();
+  const pWeak = fp.createInitialState();
+  pWeak.heldBall = {
+    id: "t_weak",
+    phase: "OPTIMAL",
+    density: 0.72,
+    mass: 0.4,
+    dragCoeff: 0.22,
+    qualityScore: 90,
+    sizeScale: 1,
+    source: "MAKER",
+  };
+  pWeak.isChargingThrow = true;
+  pWeak.throwCharge = 0.1;
+  const weakProj = fp.releaseThrowCharge(pWeak)!;
+
+  const pStrong = fp.createInitialState();
+  pStrong.heldBall = { ...weakProj.spec, id: "t_strong" };
+  pStrong.isChargingThrow = true;
+  pStrong.throwCharge = 1.0;
+  const strongProj = fp.releaseThrowCharge(pStrong)!;
+  assert.ok(
+    Math.hypot(strongProj.vx, strongProj.vy) > Math.hypot(weakProj.vx, weakProj.vy),
+    "強チャージは弱チャージより水平初速が大きいこと"
+  );
+
+  // 3. 作る係→THROWER→プレイヤー引き取り→キャンセル返却（弾数保存）
+  const maker = vm.getUiState().allies.find((u) => u.role === "MAKER")!;
+  vm.scoopAt(400, WORK_AREA_BOUNDS.top + 40, 45);
+  vm.distributeToStorage(maker.id);
+  for (let i = 0; i < 12; i++) vm.rubStorage(maker.id, 0.8);
+  for (let i = 0; i < 10; i++) vm.fanStorage(maker.id, 0.8);
+  assert.equal(maker.storage.moistureState, "FROZEN_ICE");
+
+  // 作る係が氷玉を製作してTHROWERへパスするまで進める（AIが即投げ切る前に確保）
+  let ammoReady = false;
+  for (let i = 0; i < 80; i++) {
+    vm.tick(0.05);
+    if (vm.getAvailableAmmoCount() > 0) {
+      ammoReady = true;
+      break;
+    }
+  }
+  assert.equal(ammoReady, true, "作る係から氷玉がTHROWERへ装填されること");
+
+  const beforeCount = vm.getAvailableAmmoCount();
+  assert.equal(vm.startPlayerThrowCharge(), true, "装填済み雪玉を引き取ってチャージ開始できること");
+  assert.equal(vm.getUiState().player.heldBall?.phase, "ICE");
+  assert.equal(vm.getAvailableAmmoCount(), beforeCount, "引き取り中も合計弾数が保存されること");
+
+  // キャンセル時は弾数が消えず返却される
+  vm.cancelPlayerThrowCharge();
+  assert.equal(vm.getUiState().player.heldBall, null);
+  assert.equal(vm.getAvailableAmmoCount(), beforeCount, "キャンセル返却で弾数が保存されること");
+
+  // 再度チャージ→フルチャージ発射で自軍中央壁へ氷玉諸刃ダメージが入りつつ敵側へ届く
+  const allyWallBefore = vm.getUiState().allyWalls[1].hp;
+  assert.equal(vm.startPlayerThrowCharge(), true);
+  for (let i = 0; i < 20; i++) vm.tick(0.05);
+  assert.equal(vm.releasePlayerThrow(), true, "チャージ解放でプレイヤー投擲が発射されること");
+  for (let i = 0; i < 80; i++) vm.tick(0.05);
+  assert.ok(
+    vm.getUiState().allyWalls[1].hp < allyWallBefore,
+    "後方からのプレイヤー氷玉投擲でも自軍壁に実ダメージ（諸刃）が適用されること"
+  );
+  assert.equal(vm.getUiState().phase, "PLAYING", "氷玉投擲で反則退場にならないこと");
 });

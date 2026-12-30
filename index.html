@@ -1,56 +1,99 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="ja" data-theme="system">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>SNOW LOADER ― クラス対抗・雪合戦パワーディフェンス</title>
+    <title>SNOW LOADER ― 一人称視点・クラス対抗 雪合戦パワーディフェンス</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%231b2430'/%3E%3Ccircle cx='16' cy='16' r='9' fill='%23f4f7fa'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
     <div class="app-shell">
-      <header class="top-bar">
-        <div class="brand">
-          <span class="brand-title">SNOW LOADER</span>
-          <span id="hud-stage-name" class="stage-pill">対戦待機中</span>
-        </div>
-        <div class="hud-metrics">
-          <span id="hud-env-info" class="metric">-</span>
-          <span id="hud-castles" class="metric metric-accent">自城 - | 敵城 -</span>
-          <span id="hud-carrier" class="metric metric-snow">運搬雪: 0</span>
-          <span id="hud-score" class="metric metric-score">スコア: 0 pt</span>
-        </div>
-        <div class="top-actions">
-          <button id="btn-mute" class="btn-ghost" type="button">音: ON</button>
-          <button id="btn-back-title" class="btn-ghost" type="button">タイトル</button>
-        </div>
-      </header>
-
       <main class="stage-frame">
         <canvas id="game-canvas"></canvas>
+        <canvas id="overlay-canvas"></canvas>
+
+        <!-- 上部 HUD（ミニマップなし・城壁3区画ステータス代替） -->
+        <header class="hud-top">
+          <div class="hud-meta">
+            <span class="brand-title">SNOW LOADER</span>
+            <span id="hud-stage-name" class="meta-item">待機中</span>
+            <span id="hud-time" class="meta-item mono">0.0s</span>
+            <span id="hud-score" class="meta-item mono accent-text">0 pt</span>
+          </div>
+
+          <div class="wall-hud" aria-label="両軍の城と城壁3区画ステータス">
+            <div class="castle-group">
+              <div class="castle-head">
+                <span id="enemy-castle-label" class="castle-label">敵 -</span>
+                <div class="castle-track"><div id="enemy-castle-bar" class="castle-fill fill-enemy"></div></div>
+              </div>
+              <div id="enemy-wall-slots" class="wall-slots"></div>
+            </div>
+            <div class="castle-group">
+              <div class="castle-head">
+                <span id="ally-castle-label" class="castle-label">自 -</span>
+                <div class="castle-track"><div id="ally-castle-bar" class="castle-fill fill-ally"></div></div>
+              </div>
+              <div id="ally-wall-slots" class="wall-slots"></div>
+            </div>
+          </div>
+
+          <nav class="top-links">
+            <button id="btn-theme" class="text-link" type="button">テーマ: 自動</button>
+            <button id="btn-guide" class="text-link" type="button">操作</button>
+            <button id="btn-mute" class="text-link" type="button">音 ON</button>
+            <button id="btn-back-title" class="text-link" type="button">タイトル</button>
+          </nav>
+        </header>
 
         <div id="notice-list" class="notice-list"></div>
 
+        <!-- 下部ボトムメニュー：同寸4ボックス（名称＋短いサマリ） -->
+        <footer class="bottom-dock">
+          <div id="tool-bar" class="tool-bar"></div>
+        </footer>
+
         <!-- タイトル＆対戦選択オーバーレイ -->
         <section id="title-overlay" class="overlay">
-          <div class="modal modal-wide">
-            <p class="eyebrow">シュール学園 冬の校庭決戦 ― クラス対抗・雪合戦パワーディフェンス</p>
+          <div class="title-panel">
+            <p class="eyebrow">シュール学園 冬の校庭決戦 ― 一人称視点パワーディフェンス</p>
             <h1>SNOW LOADER</h1>
             <p class="lead">
-              両陣営に雪の城！クラスメイト（投げる／作る／壁作り／壁強化）が投げ合い、壁が崩れた区画から城が狙われます。<br />
-              プレイヤーは兵站の管理者として雪を集めて各自の保管場所へ配り、<strong>擦って温める（溶かす）</strong>・<strong>うちわで冷ます（溶けた雪を凍らせる）</strong>で戦況を動かせ！<br />
-              ※氷玉の反則は廃止。最高威力・高貫通だが、自軍の城壁にも実ダメージが入る諸刃です。
+              自陣から雪を集めて仲間の保管木箱へ配り、こすって溶かし、うちわで氷結させろ。<br />
+              完成した雪玉をチャージ投擲し、城壁3区画の開口から相手クラスの城を落とせ。<br />
+              ※氷玉は最高威力・高貫通だが、射線上の自軍城壁にも実ダメージ（32）が入る諸刃。
             </p>
             <div class="team-size-bar">
-              <span class="team-size-label">編成人数：</span>
+              <span class="team-size-label">編成人数</span>
               <div id="team-size-toggle" class="team-size-toggle"></div>
             </div>
             <div id="stage-cards" class="stage-cards"></div>
           </div>
         </section>
 
-        <!-- リザルトオーバーレイ（シリーズ共通の黒板スレート＆花丸スタンプ） -->
+        <!-- 操作ガイド（任意再表示可） -->
+        <section id="guide-overlay" class="overlay hidden">
+          <div class="guide-panel">
+            <h2>操作（マウス／キーボード）</h2>
+            <table class="guide-table">
+              <tr><th>移動</th><td>WASD / 矢印キー</td></tr>
+              <tr><th>視点</th><td>クリックでマウス視点（Esc でカーソル解除／非ロック時は右ドラッグ・Q/E）</td></tr>
+              <tr><th>[1] 雪かき・配布</th><td>雪面を見て左クリックで採取、保管木箱を見て左クリックで配布</td></tr>
+              <tr><th>[2] こする</th><td>保管木箱を見て左クリックで加温・融解（1.6℃以上）</td></tr>
+              <tr><th>[3] 扇ぐ</th><td>保管木箱を見て左クリックで冷却・凍結（溶け履歴ありで -1℃以下）</td></tr>
+              <tr><th>[4] 投げる</th><td>左クリック（または右クリック / Space / F）長押しチャージ→離して発射</td></tr>
+            </table>
+            <p class="guide-note">※タッチ操作の視点移動は次ラウンド対応予定です。</p>
+            <div class="result-actions">
+              <button id="btn-guide-close" class="btn-primary" type="button">閉じる</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- リザルトオーバーレイ（黒板スレート色面＆花丸スタンプSVG維持） -->
         <section id="result-overlay" class="overlay hidden">
-          <div class="modal">
+          <div class="result-panel">
             <h2 id="result-title">結果</h2>
             <svg class="stamp stamp-hanamaru" viewBox="0 0 100 100" aria-hidden="true">
               <path d="M83.1 50.0 L86.3 53.8 L88.7 58.2 L90.2 63.0 L90.4 68.0 L89.5 72.8 L87.2 77.0 L83.9 80.5 L79.6 82.9 L74.8 84.2 L69.8 84.3 L64.8 83.3 L60.2 81.5 L57.6 85.7 L54.1 89.3 L50.0 92.2 L45.4 94.0 L40.5 94.6 L35.8 93.7 L31.5 91.6 L27.9 88.3 L25.2 84.2 L23.5 79.4 L22.9 74.4 L23.2 69.5 L18.4 68.2 L13.9 66.1 L9.8 63.0 L6.7 59.2 L4.7 54.8 L4.0 50.0 L4.7 45.2 L6.7 40.8 L9.8 37.0 L13.9 33.9 L18.4 31.8 L23.2 30.5 L22.9 25.6 L23.5 20.6 L25.2 15.8 L27.9 11.7 L31.5 8.4 L35.8 6.3 L40.5 5.4 L45.4 6.0 L50.0 7.8 L54.1 10.7 L57.6 14.3 L60.2 18.5 L64.8 16.7 L69.8 15.7 L74.8 15.8 L79.6 17.1 L83.9 19.5 L87.2 23.0 L89.5 27.2 L90.4 32.0 L90.2 37.0 L88.7 41.8 L86.3 46.2 L83.1 50.0" />
@@ -63,15 +106,11 @@
             <table id="result-table" class="result-table"></table>
             <div class="result-actions">
               <button id="btn-retry" class="btn-primary" type="button">もう一度挑戦</button>
-              <button id="btn-result-title" class="btn-ghost" type="button">対戦選択へ</button>
+              <button id="btn-result-title" class="btn-secondary" type="button">対戦選択へ</button>
             </div>
           </div>
         </section>
       </main>
-
-      <footer class="bottom-bar">
-        <div id="tool-bar" class="tool-bar"></div>
-      </footer>
     </div>
 
     <script type="module" src="./dist/main.js"></script>

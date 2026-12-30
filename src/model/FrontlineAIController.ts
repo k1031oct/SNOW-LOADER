@@ -456,8 +456,8 @@ export class FrontlineAIController {
         continue;
       }
 
-      // 画面外・寿命切れ
-      if (p.ageSec >= p.maxAgeSec || p.y < 10 || p.y > 350 || p.x < -40 || p.x > 1040) {
+      // 画面外・寿命切れ（一人称の後方 y=350..608 からの投擲弾が即消滅しないよう y 上限を 630 に拡張）
+      if (p.ageSec >= p.maxAgeSec || p.y < 10 || p.y > 630 || p.x < -40 || p.x > 1040) {
         this.removeProjectile(projectiles, i);
       }
     }

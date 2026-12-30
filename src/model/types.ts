@@ -33,8 +33,83 @@ export type GamePhase = "TITLE" | "PLAYING" | "VICTORY" | "GAME_OVER";
 /** ゲームオーバー理由 */
 export type GameOverReason = "NONE" | "ALLY_CASTLE_FELL";
 
-/** プレイヤーが選択中の兵站管理ツール */
-export type PlayerTool = "SCOOP_AND_DISTRIBUTE" | "RUB_WARM" | "FAN_COOL";
+/** プレイヤーが選択中の兵站・投擲ツール */
+export type PlayerTool = "SCOOP_AND_DISTRIBUTE" | "RUB_WARM" | "FAN_COOL" | "AIM_THROW";
+
+/** 一人称手元ビューモデルのアクション種別 */
+export type HandActionKind =
+  | "IDLE"
+  | "SCOOP"
+  | "DISTRIBUTE"
+  | "RUB"
+  | "FAN"
+  | "CHARGE"
+  | "THROW";
+
+/** 一人称視線レイキャストが捉えたフォーカス対象 */
+export type FocusTarget =
+  | { kind: "NONE" }
+  | {
+      kind: "STORAGE";
+      slotOrder: number;
+      unitId: string;
+      hitX: number;
+      hitY: number;
+      distance: number;
+    }
+  | {
+      kind: "SNOW_CELL";
+      col: number;
+      row: number;
+      hitX: number;
+      hitY: number;
+      distance: number;
+    };
+
+/** 一人称視点プレイヤーの状態（座標正本は Model/ViewModel 層） */
+export interface FirstPersonPlayerState {
+  /** 論理X座標 (0..1000) */
+  x: number;
+  /** 論理Y座標＝3D奥行Z (0..640) */
+  y: number;
+  /** 目線高 (worldY) */
+  eyeHeight: number;
+  /** 歩行ボビング位相 (rad) */
+  bobPhase: number;
+  /** 水平視線角 (rad, 0 が北=-Y/敵陣方向, +が右旋回) */
+  yaw: number;
+  /** 垂直視線角 (rad, +が上向き, -が下向き) */
+  pitch: number;
+  /** 前後移動入力 (-1..+1) */
+  moveForward: number;
+  /** 左右移動入力 (-1..+1) */
+  moveRight: number;
+  /** 投擲チャージ中フラグ */
+  isChargingThrow: boolean;
+  /** 投擲チャージ進捗 (0.0..1.0) */
+  throwCharge: number;
+  /** 手元に引き取った完成雪玉（THROWER.ammoQueue由来） */
+  heldBall: SnowballSpec | null;
+  /** 視線レイキャストのフォーカス対象 */
+  focusTarget: FocusTarget;
+  /** 手元ビューモデルのモーション状態 */
+  handAction: HandActionKind;
+  /** 一時手元モーションの残り時間 (秒) */
+  handAnimSec: number;
+  /** Pointer Lock 中フラグ */
+  pointerLocked: boolean;
+  /** 最後のカメラ揺れ強さ (0..1) */
+  recoilShake: number;
+  /** 弾切れ拒否フィードバック残り時間 (秒) */
+  noAmmoFlashSec: number;
+}
+
+/** 描画手法の段階切替フラグ（?ap=0|1&pbr=0|1&vol=0|1） */
+export interface GraphicsFlags {
+  atmosphericPerspective: boolean;
+  pbr: boolean;
+  volumetricLighting: boolean;
+}
 
 /** 空間パケット1セルの物理状態（4D_SpaceEngine 概念準拠） */
 export interface SpacePacketCell {
@@ -341,6 +416,7 @@ export interface GameUiState {
   packets: SpacePacketGrid;
   carrier: CarrierState;
   selectedTool: PlayerTool;
+  player: FirstPersonPlayerState;
   allyCastle: SnowCastle;
   enemyCastle: SnowCastle;
   allyWalls: CastleWallSection[];

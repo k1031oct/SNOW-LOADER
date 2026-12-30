@@ -1,0 +1,138 @@
+{
+  "bench": [
+    {
+      "id": "01_baseline",
+      "file": "01_baseline.png",
+      "flags": {
+        "atmosphericPerspective": false,
+        "pbr": false,
+        "volumetricLighting": false
+      },
+      "stage": "stage_1_standard",
+      "samples": 60,
+      "avgFps": 7.78,
+      "avgFrameMs": 128.61,
+      "p95FrameMs": 150,
+      "avgRenderCpuMs": 0.57,
+      "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+      "ready": true
+    },
+    {
+      "id": "02_ap",
+      "file": "02_ap.png",
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": false,
+        "volumetricLighting": false
+      },
+      "stage": "stage_1_standard",
+      "samples": 60,
+      "avgFps": 7.78,
+      "avgFrameMs": 128.61,
+      "p95FrameMs": 133.4,
+      "avgRenderCpuMs": 0.58,
+      "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+      "ready": true
+    },
+    {
+      "id": "03_pbr",
+      "file": "03_pbr.png",
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": false
+      },
+      "stage": "stage_1_standard",
+      "samples": 60,
+      "avgFps": 7.14,
+      "avgFrameMs": 140,
+      "p95FrameMs": 150,
+      "avgRenderCpuMs": 0.58,
+      "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+      "ready": true
+    },
+    {
+      "id": "04_vol",
+      "file": "04_vol.png",
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": true
+      },
+      "stage": "stage_1_standard",
+      "samples": 60,
+      "avgFps": 6.96,
+      "avgFrameMs": 143.61,
+      "p95FrameMs": 150,
+      "avgRenderCpuMs": 0.59,
+      "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+      "ready": true
+    }
+  ],
+  "stages": [
+    {
+      "stage": "stage_2_powder_blizzard",
+      "file": "stage_stage_2_powder_blizzard.png",
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": false
+      },
+      "samples": 50,
+      "avgFps": 6.77,
+      "avgFrameMs": 147.7,
+      "p95FrameMs": 166.7,
+      "avgRenderCpuMs": 0.66,
+      "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+      "ready": true
+    },
+    {
+      "stage": "stage_3_wet_spring",
+      "file": "stage_stage_3_wet_spring.png",
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": false
+      },
+      "samples": 50,
+      "avgFps": 6.74,
+      "avgFrameMs": 148.36,
+      "p95FrameMs": 166.7,
+      "avgRenderCpuMs": 0.66,
+      "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+      "ready": true
+    }
+  ],
+  "play": {
+    "domAudit": {
+      "hasMinimapWord": false,
+      "hasTopdownToggleWord": false,
+      "hasWebGL2": true,
+      "toolBtnCount": 4,
+      "enemyWallSlotCount": 3,
+      "allyWallSlotCount": 3,
+      "toolRadius": "0px",
+      "toolBorderWidth": "0px",
+      "titleVisible": false
+    },
+    "bench": {
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": false
+      },
+      "stage": "stage_1_standard",
+      "samples": 60,
+      "avgFps": 6.62,
+      "avgFrameMs": 151.11,
+      "p95FrameMs": 166.8,
+      "avgRenderCpuMs": 2.48,
+      "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+      "ready": true
+    }
+  },
+  "errors": [
+    "console.error: Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "console.error: Failed to load resource: the server responded with a status of 404 (Not Found)"
+  ]
+}
