@@ -308,10 +308,10 @@ ViewmodelRoot（Camera Space、基準スケール 1.0 = 画面下端 32% 以内�
   - 距離・長軸フェード：`axialFade = smoothstep(0.0, 0.25, vUv.y) * smoothstep(1.0, 0.35, vUv.y)`
   - 至近クリップフェード：`nearFade = smoothstep(45.0, 140.0, viewDist)`（カメラ突入時の画面白飛び防止）
   - 出力アルファ：`alpha = baseOpacity * edgeFade * axialFade * nearFade`
-- **ステージ別値**:
-  - `WET`（晴天）：色 `#fff6e0`、`baseOpacity = 0.085`、コーン 3 層
-  - `STANDARD`（薄曇り）：色 `#dce8f5`、`baseOpacity = 0.048`、コーン 2 層
-  - `POWDER`（厳寒曇天）：色 `#a8c2e0`、`baseOpacity = 0.028`、コーン 2 層
+- **ステージ別値**（第 6 回レビュー R2 対応にて晴天≧薄曇り≧厳寒曇天の大小関係と光束視認性を両立した正本値へ更新）:
+  - `WET`（晴天）：色 `#fff6e0`、`baseOpacity = 0.15`、コーン 3 層
+  - `STANDARD`（薄曇り）：色 `#dce8f5`、`baseOpacity = 0.095`、コーン 3 層
+  - `POWDER`（厳寒曇天）：色 `#a8c2e0`、`baseOpacity = 0.045`、コーン 2 層
 - **10% FPS 低下予算ルール（採否基準）**:
   - `+PBR` 状態の `avgFps` を基準 `100%` とし、`+VOL` 有効時の `avgFps` 低下率が **`> 10.0%`** の場合、または `p95FrameMs` が `16.67 ms` を超過しかつ視覚差が軽微な場合は **不採用（Revert）** とし、層数削減（`3→2` または `1`）も許容しない場合はデフォルト `vol=0` に固定する。採否理由と実測値は必ず `04-implementation-log.md` に記録する。
 

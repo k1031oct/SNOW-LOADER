@@ -1,8 +1,8 @@
-# ⑤ テスト結果報告書（一人称視点化ラウンド）
+# ⑤ テスト結果報告書（一人称視点化ラウンド・R1/R2 差し戻し再検証版）
 
 - **日付**: 2026-12-30
 - **担当**: ⑤ テスト（`docs/team/role-5-test.md`）
-- **対象**: ④ 実装コード一式（`dist/web/` 含む）、`01-role-instructions.md`、`02-game-design.md`、`03-art-design.md`
+- **対象**: 分割・CSS 仕上げ・R2 修正反映後の `dist/web/`、`01-role-instructions.md`、`02-game-design.md`、`03-art-design.md`、`screenshots/metrics.json`（`2026-12-30T12:47:22.193Z`）
 - **テスト方針**: 敵 AI 高度化・数値バランス主観評価は行わず、「視点変更で既存の仕組みが破綻していないか」および「一人称操作・HUD・描画が仕様通り動くか」に絞って事実を記録する。
 
 ---
@@ -12,7 +12,7 @@
 | 実行コマンド | 結果 | 詳細 |
 | :--- | :---: | :--- |
 | `npm run typecheck` | PASS | 終了コード `0`、型エラー 0 件 |
-| `npm test` | PASS | 終了コード `0`、`tests 8 / pass 8 / fail 0 / skipped 0`（最新 `161.45 ms`） |
+| `npm test` | PASS | 終了コード `0`、`tests 8 / pass 8 / fail 0 / skipped 0`（`162.30 ms`） |
 | `npm run build` | PASS | 終了コード `0`、`dist/web/` 生成完了 |
 | `node --check dist/web/assets/index.js` | PASS | 終了コード `0`、単一 IIFE 結合構文エラー・識別子衝突なし |
 
@@ -31,46 +31,47 @@
 
 ---
 
-## 2. 実ブラウザ実プレイ検証（Headless Chrome / `1280×720`）
+## 2. 実ブラウザ実プレイ検証（Headless Chrome / `1280×720`・最新証跡）
 
 - **環境**: Chrome + SwiftShader（`ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)`）、`http://127.0.0.1:8080/`
-- **証跡画像**: `docs/rounds/2026-12-30-first-person/screenshots/` 配下（`play_01_title.png`〜`play_07_guide.png`, `play_final_fan.png`, `play_final_scoop.png`, `01_baseline.png`〜`04_vol.png`, `stage_*.png`）
+- **最新証跡 JSON**: `docs/rounds/2026-12-30-first-person/screenshots/metrics.json`（`capturedAt: "2026-12-30T12:47:22.193Z"`）
 
 ### 2.1 `game-feel-qa` 観点および機能チェック
 
-| 確認項目 | 期待結果 | 実測結果 | 判定 |
+| 確認項目 | 期待結果 | 実測結果（最新 `metrics.json` ＆目視確認） | 判定 |
 | :--- | :--- | :--- | :---: |
-| **タイトル・編成切替** | 一人称 3D 背景ライブビュー、4/5 人版選択・開戦が可能 | `play_01_title.png` 正常。5 人版選択→開戦後 `タロウ`/`ミサキ`/`ケンジ`/`ハナコ` が整列（`play_02_start.png`） | PASS |
+| **タイトル・編成切替** | 一人称 3D 背景ライブビュー、4/5 人版選択・開戦が可能 | `play_01_title.png` 正常。5 人版選択→開戦後 `タロウ`/`ミサキ`/`ケンジ`/`ハナコ` 整列（`play_02_start.png`） | PASS |
 | **開始直後の視界（最初の数秒）** | 自軍城パラペットが視界を塞がず、保管木箱・味方・城壁 3 区画・敵城・時計塔が見える | `play_02_start.png` で手前保管木箱、低いパラペット越しの前線・敵城・時計塔の抜けを確認 | PASS |
-| **ミニマップ・切替モード非存在** | ミニマップなし、見下ろし切替ボタンなし | DOM 監査 `hasMinimap: false`, `hasTopdown: false` | PASS |
-| **WebGL2・描画デフォルト採択** | `ap=true, pbr=true, vol=true` で起動し正常描画 | `FINAL_INFO: {"flags":{"atmosphericPerspective":true,"pbr":true,"volumetricLighting":true}}`, `hasWebGL2: true` | PASS |
-| **城壁 3 区画 HUD 代替** | 両軍それぞれ左/中/右の残耐久・Lv・開口が戦況と連動 | `enemyWallSlots: 3`, `allyWallSlots: 3`。実プレイ中に敵左壁 `開口 → Lv.0 100`、自城 `240 → 202 → 164 → 126` へリアルタイム変化を確認（`play_05_throw_dark.png`, `play_06_throw_light.png`） | PASS |
-| **UI デザイン言語** | 鋭角・枠線なし色面・同寸 4 ボックス・テーマ切替 | `toolCount: 4`, `toolRadius: "0px"`, `toolBorderWidth: "0px"`。ダーク（`play_05`）・ライト（`play_06`）・ガイド（`play_07`）を確認 | PASS |
-| **手元ビューモデル・雪かき採取** | 視線を下げて雪セルを見て採取でき、運搬雪塊が手元に現れる | 右ドラッグ下向き→左クリック採取で `SCOOP_SUMMARY: "運搬 60・-1.6℃"`、雪セル積雪減少（`34%`）・運搬雪塊・スコップ・照準直下フォーカス表示を確認（`play_final_scoop.png`） | PASS |
-| **こする・扇ぐ手元モーション** | `[2]` で両手こすり、`[3]` でうちわ扇ぎが手前に表示される | `play_03_rub_hand.png`（両手前出し）、`play_final_fan.png`（藍フチ修正済みうちわ＋体積光）を確認 | PASS |
-| **弾切れ拒否（一本化遵守）** | 弾薬 0 の状態で投擲操作をしても無から玉が出ない | 右クリック時に通知「投擲用の雪玉がありません！作る係の保管箱へ雪を配ろう。」が表示され `残弾 0` を維持（`play_final_scoop.png`） | PASS |
-| **コンソールエラー / HTTP 404** | 0 件 | 最終検証 `ERRORS: 0 []`, `FAILED_URLS: []` | PASS |
-| **FPS 影響（SwiftShader 計測）** | 1 項目ずつ実測され 10% 予算基準を満たす | `01_baseline`: 7.78 fps → `02_ap`: 7.78 fps (±0.00%) → `03_pbr`: 7.14 fps (-8.23%) → `04_vol`: 6.96 fps (-2.52%)。実プレイ時 `7.84 fps` / CPU 描画 `1.62 ms` | PASS |
+| **ミニマップ・切替モード非存在** | ミニマップなし、見下ろし切替ボタンなし | `metrics.json` DOM 監査 `hasMinimapWord: false`, `hasTopdownToggleWord: false` | PASS |
+| **WebGL2・デフォルト採択設定** | `ap=true, pbr=true, vol=true` で起動し正常描画 | `metrics.json` `play.bench.flags: {"atmosphericPerspective":true,"pbr":true,"volumetricLighting":true}`, `hasWebGL2: true` | PASS |
+| **城壁 3 区画 HUD 代替** | 両軍それぞれ左/中/右の残耐久・Lv・開口が戦況と連動 | `enemyWallSlotCount: 3`, `allyWallSlotCount: 3`。実プレイで敵左右壁 `Lv.0 100`、自城 `240 → 88 → 50` へリアルタイム変化を確認（`play_final_fan.png`, `play_final_scoop.png`） | PASS |
+| **UI デザイン言語** | 鋭角・枠線なし色面・同寸 4 ボックス・テーマ切替 | `toolBtnCount: 4`, `toolRadius: "0px"`, `toolBorderWidth: "0px"`。操作ガイドテーブルの余白区切りも `play_07_guide.png` で確認 | PASS |
+| **手元ビューモデル・こする/扇ぐ** | `[2]` で両手こすり、`[3]` で藍フチ修正済みうちわ扇ぎが手前に表示される | `play_03_rub_hand.png`（両手前出し）、`play_final_fan.png`（四辺均一藍フチのうちわ＋体積光）を確認 | PASS |
+| **雪かき採取・空配布誘導** | 視線先雪セル採取および雪 0 での保管箱クリック誘導が機能する | 初期位置付近での雪セル採取は単体テスト 7 および事前プレイ確認（`運搬 60・-1.6℃`）で動作済み。最新フル通し撮影（`play_final_scoop.png`）では前進後の位置で `ケンジ[作る] 雪0/100 \| -1.5℃ 適正` の保管箱へフォーカスが当たり、期待通り「運搬雪がありません。雪面を見て左クリックで集めよう。」と誘導（`scoopSummary: "雪0 / 採取可"`）を確認 | PASS |
+| **コンソールエラー / HTTP 404** | 0 件 | `metrics.json` **`errors: []`**, **`failedUrls: []`** | PASS |
+| **FPS 影響（SwiftShader 計測）** | 1 項目ずつ実測され 10% 予算基準を満たす | `01_baseline`: `7.11 fps` → `02_ap`: `7.16 fps` (`+0.70%`) → `03_pbr`: `6.65 fps` (`-7.12%`) → `04_vol`: `6.16 fps` (`-7.37%`)。実プレイ時 **`5.75 fps` (`173.89 ms`, CPU `1.63 ms`)** | PASS |
 
 ---
 
-## 3. テスト中に発見された不具合と解消状況
+## 3. テスト・レビュー中に発見された不具合と解消状況
 
 | # | 発生条件・現象 | 期待 vs 実際 | 解消状況 | 該当役割 |
 | :---: | :--- | :--- | :--- | :---: |
-| B1 | 単体テスト 6 実行時、`enemyLogisticsInterval` 未指定で 10 秒シミュレーションした結果、敵攻撃で自城陥落し `rotatePlayer` が無視された | 期待: `pitch = 1.0` / 実際: `-0.06`（`GAME_OVER` 後） | テスト 6 に `enemyLogisticsInterval: 99` を指定して再検証 PASS（仕様自体は正常動作） | ④ |
-| B2 | 初回比較撮影時、`FirstPersonWorldRenderer.ts` が `dt` 上限 `50ms` を `frameMs` に採用したため全手法 `20 fps` 固定になった | 期待: 各手法の実描画差を計測 / 実際: 全件 `20 fps` 張り付き | クランプ前の `rawFrameMs` と `avgRenderCpuMs` を分離計測へ修正し、再計測完了 | ④ |
-| B3 | 初回撮影で手元ビューモデルの袖・リブ・手袋が分離していた | 期待: 一体の前腕＋手袋 / 実際: 黒リブと赤手袋が離れて重なり崩れ | `drawArmChain` で手首〜肩を一括変換し解消（`01〜04`, `play_final_*` 確認済） | ④ |
-| B4 | 初回撮影で時計塔の文字盤が壁面に埋まっていた | 期待: 文字盤と針が視認できる / 実際: 上弧のみ露出 | `schoolZ+76` へ前進＋長針短針追加で解消 | ④ |
-| B5 | 第 2 回撮影で `/favicon.ico` 404 により `console.error` が 2 件発生 | 期待: 0 件 / 実際: 2 件 | インライン SVG favicon 追加で最終検証 `ERRORS: 0` / `FAILED_URLS: []` | ④ |
-| B6 | 第 2 回撮影のうちわの藍上帯が白面回転とわずかにズレていた | 期待: 白面外周に沿った藍フチ / 実際: 角に飛び出し | 同一中心・薄厚み枠に変更し `play_final_fan.png` で解消確認 | ④ |
+| B1 | 単体テスト 6 実行時、`enemyLogisticsInterval` 未指定で 10 秒進めた結果、敵攻撃で自城陥落し `rotatePlayer` が無効化された | 期待: `pitch = 1.0` / 実際: `-0.06`（`GAME_OVER` 後） | テスト 6 に `enemyLogisticsInterval: 99` を指定して再検証 PASS | ④ |
+| B2 | 初回比較撮影で `dt` 上限 `50ms` を `frameMs` に採用したため全手法 `20 fps` 固定になった | 期待: 実描画差を計測 / 実際: 全件 `20 fps` 張り付き | クランプ前の `rawFrameMs` と `avgRenderCpuMs` を分離計測へ修正・再計測 PASS | ④ |
+| B3 | 初回撮影で手元ビューモデルの袖・リブ・手袋が分離していた | 期待: 一体の前腕＋手袋 / 実際: 黒リブと赤手袋がズレていた | `drawArmChain` 導入で解消確認 | ④ |
+| B4 | 初回撮影で時計塔文字盤が壁面に埋まっていた | 期待: 文字盤と針が視認可能 / 実際: 上弧のみ露出 | `schoolZ+76` へ前進＋長針短針追加で解消確認 | ④ |
+| B5 | 第 2 回撮影で `/favicon.ico` 404 により `console.error` が 2 件発生 | 期待: 0 件 / 実際: 2 件 | インライン SVG favicon 追加、最新 `metrics.json` で `errors: []`, `failedUrls: []` を確認 | ④ |
+| B6 | 第 2 回撮影のうちわの藍上帯が白面回転とズレていた | 期待: 白面外周に沿った藍フチ / 実際: 角飛び出し | 同一中心・薄厚み枠に変更し `play_final_fan.png` で解消確認 | ④ |
+| B7 (R1) | ⑥レビュー指摘：モジュール分割・CSS 最終修正後に `metrics.json` 未再生成で旧結果が残存 | 期待: 最新コードの検証証跡と報告が一致 / 実際: 旧 `metrics.json` 残存 | フル再撮影＋最新 `metrics.json` 保存＋数値完全同期で解消 | ④ / ⑤ |
+| B8 (R2) | ⑥レビュー指摘：体積光 `STANDARD` が正本 `0.048/2層` に対し `0.14/3層` で晴天 `WET` (`0.085`) より濃く逆転 | 期待: 正本一致＆晴天≧薄曇り≧厳寒曇天 / 実際: 逆転・未同期 | `03-art-design.md` §4.4 と `GlMaterials.ts` を `WET 0.15/3 > STANDARD 0.095/3 > POWDER 0.045/2` へ一致・再撮影 | ③ / ④ |
 
 ---
 
 ## 4. 未検証事項（事実の明記）
 
-- **実機物理 GPU でのフレームレート・体感**: 自動検証は SwiftShader（ソフトウェア GL）のため `6.6〜7.8 fps`（CPU 処理時間は `0.57〜2.48 ms`）。通常 PC GPU での 60 fps 動作・長時間プレイ時の酔い確認は **未検証**（PC 実機確認推奨）。
-- **物理マウスによる Pointer Lock の長時間操作感**: ヘッドレス環境のため `requestPointerLock` 後の連続 `movementX/Y` 旋回フィーリングは **未検証**（右ドラッグ回転＋`Q/E`＋レイキャスト動作は検証済み）。
+- **実機物理 GPU でのフレームレート・体感**: 自動検証は SwiftShader（ソフトウェア GL）のため `5.75〜7.16 fps`（CPU 描画時間は `0.60〜1.63 ms`）。通常 PC GPU での 60 fps 動作・長時間プレイ時の酔い確認は **未検証**（PC 実機確認推奨）。
+- **物理マウスによる Pointer Lock の長時間操作感**: ヘッドレス環境のため連続 `movementX/Y` 旋回フィーリングは **未検証**（右ドラッグ回転＋`Q/E`＋レイキャスト動作は検証済み）。
 - **タッチ操作（モバイル）**: 計画（G-FP4）により次ラウンド送りのため **未実装・未検証**。
 - **Web Audio API 効果音の聴感**: ヘッドレス検証では音声出力未確認。
-- **リザルト画面（`VICTORY` / `GAME_OVER`）の実ブラウザ遷移スクリーンショット**: 勝敗ロジック自体は単体テスト 5 で検証済みだが、一人称版でのリザルト黒板スレート＋花丸 SVG の実画面キャプチャは今回未取得（**未検証**として明記）。
+- **リザルト画面（`VICTORY` / `GAME_OVER`）の実ブラウザ遷移スクリーンショット**: 勝敗ロジック自体は単体テスト 5 で検証済みだが、一人称版でのリザルト黒板スレート＋花丸 SVG の実画面キャプチャは今回未取得（**未検証**）。

@@ -47,8 +47,8 @@ export const GL_STAGE_PALETTES: Record<SnowQualityKind, GlStagePalette> = {
     hazeColor: [0.737, 0.792, 0.855],
     fogDensity: 0.00145,
     contrastCompMax: 0.58,
-    shaftColor: [0.94, 0.96, 1.0],
-    shaftOpacity: 0.14,
+    shaftColor: [0.863, 0.91, 0.961], // #dce8f5
+    shaftOpacity: 0.095,
     shaftCount: 3,
   },
   POWDER: {
@@ -70,8 +70,8 @@ export const GL_STAGE_PALETTES: Record<SnowQualityKind, GlStagePalette> = {
     hazeColor: [0.518, 0.588, 0.69],
     fogDensity: 0.00235,
     contrastCompMax: 0.66,
-    shaftColor: [0.659, 0.761, 0.878],
-    shaftOpacity: 0.028,
+    shaftColor: [0.659, 0.761, 0.878], // #a8c2e0
+    shaftOpacity: 0.045,
     shaftCount: 2,
   },
   WET: {
@@ -93,8 +93,8 @@ export const GL_STAGE_PALETTES: Record<SnowQualityKind, GlStagePalette> = {
     hazeColor: [0.769, 0.847, 0.91],
     fogDensity: 0.00125,
     contrastCompMax: 0.48,
-    shaftColor: [1.0, 0.965, 0.878],
-    shaftOpacity: 0.085,
+    shaftColor: [1.0, 0.965, 0.878], // #fff6e0
+    shaftOpacity: 0.15,
     shaftCount: 3,
   },
 };
