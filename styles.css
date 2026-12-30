@@ -399,3 +399,97 @@ body {
   gap: 10px;
   justify-content: flex-end;
 }
+
+/* 結果画面：シリーズ共通の黒板スレート（ガイドライン 1.1 / 1.2） */
+#result-overlay .modal {
+  position: relative;
+  color: #f4f1ea;
+  background:
+    radial-gradient(ellipse 70% 38% at 24% 22%, rgba(244, 241, 234, 0.07), transparent 70%),
+    radial-gradient(ellipse 60% 30% at 78% 70%, rgba(244, 241, 234, 0.05), transparent 70%),
+    linear-gradient(168deg, #2a3f36 0%, #24362f 45%, #1b2a24 100%);
+  border: 2px solid rgba(244, 241, 234, 0.62);
+  outline: 1px solid rgba(244, 241, 234, 0.28);
+  outline-offset: -7px;
+  border-radius: 16px;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
+  font-family: "Hiragino Maru Gothic ProN", "BIZ UDGothic", "Yu Gothic UI", system-ui, sans-serif;
+}
+
+#result-title {
+  padding-right: 78px;
+  text-shadow: 0 2px 0 rgba(0, 0, 0, 0.4);
+}
+
+#result-title.result-victory {
+  color: #f2b705;
+}
+
+#result-title.result-gameover {
+  color: #ff8a75;
+}
+
+.stamp {
+  position: absolute;
+  top: 16px;
+  right: 18px;
+  width: 68px;
+  height: 68px;
+  fill: none;
+  stroke: #e05a47;
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.94;
+  transform: rotate(-10deg);
+  pointer-events: none;
+}
+
+#result-title:not(.result-victory) ~ .stamp-hanamaru,
+#result-title:not(.result-gameover) ~ .stamp-check {
+  display: none;
+}
+
+#result-overlay .result-reason {
+  color: #b8c4be;
+  padding-right: 78px;
+}
+
+#result-overlay .result-table th,
+#result-overlay .result-table td {
+  border-bottom: 1px dashed rgba(244, 241, 234, 0.28);
+}
+
+#result-overlay .result-table th {
+  color: #b8c4be;
+}
+
+#result-overlay .result-table td {
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, ui-monospace, monospace;
+}
+
+#result-overlay .result-table .total-row th,
+#result-overlay .result-table .total-row td {
+  color: #f2b705;
+  border-bottom: none;
+}
+
+#result-overlay .result-actions button {
+  font-family: inherit;
+  font-weight: 800;
+  border-radius: 10px;
+  padding: 9px 14px;
+  background: #24362f;
+  color: #f4f1ea;
+  border: 1.5px solid rgba(244, 241, 234, 0.28);
+}
+
+#result-overlay .result-actions .btn-primary {
+  background: #2f453c;
+  color: #f2b705;
+  border: 2px solid #f2b705;
+}
+
+#result-overlay .result-actions button:hover {
+  border-color: #f2b705;
+}
