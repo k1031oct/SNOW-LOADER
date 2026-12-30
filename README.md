@@ -6,7 +6,8 @@
 
 ## 現在の状態
 
-- 2026-12-30: 役割分担チーム制（`docs/team/TEAM.md`）初回ラウンドとして、見下ろし視点を **一人称視点（WebGL2 3D＋空気遠視＋PBR）へ完全置換**（見下ろし切替モード・ミニマップなし）。詳細は [DATA_FLOW.md](./DATA_FLOW.md)・[DEVELOPMENT_PLAN.md](./DEVELOPMENT_PLAN.md)・[docs/rounds/2026-12-30-first-person/](./docs/rounds/2026-12-30-first-person/) を参照。
+- 2026-12-30（第2回ラウンド）: 役割分担チーム制（`docs/team/TEAM.md`）2回目として、ゲームの仕組み・数値を完全に維持したまま **工作素材様式の写実性最大化＋描画最適化** を実装（12 素材プロシージャル PBR［Cavity AO / 局所 Roughness / Charlie Sheen］・連続ハイトフィールド雪面・竹骨和紙小判型うちわ・塗装剥がれスコップ・毛糸手袋・学校備品・1024px 5-tap PCF 太陽ソフトシャドウ・静的バッチ/カリング/2段階LOD/ダーティ間引き/動的DPR）。詳細は [docs/rounds/2026-12-30-craft-realism/](./docs/rounds/2026-12-30-craft-realism/) を参照。
+- 2026-12-30（第1回ラウンド）: 見下ろし視点を **一人称視点（WebGL2 3D＋空気遠視＋PBR）へ完全置換**。詳細は [DATA_FLOW.md](./DATA_FLOW.md)・[DEVELOPMENT_PLAN.md](./DEVELOPMENT_PLAN.md)・[docs/rounds/2026-12-30-first-person/](./docs/rounds/2026-12-30-first-person/) を参照。
 
 ## コア機能（現行維持＋一人称化）
 

@@ -2,7 +2,7 @@ import { SnowballPhase, SnowQualityKind, StorageMoistureState } from "../../mode
 import { ProceduralTextureSet, TexturePair } from "./ProceduralTextures.js";
 import { GlMesh } from "./SceneMeshes.js";
 
-/** ステージ雪質別のパレット＆空気遠視・ライティング値（03-art-design.md 準拠） */
+/** ステージ雪質別のパレット＆空気遠視・ライティング値（体積光正本値 WET>STANDARD>POWDER 厳守） */
 export interface GlStagePalette {
   skyTop: [number, number, number];
   skyLow: [number, number, number];
@@ -105,6 +105,9 @@ export interface MaterialSpec {
   metalness: number;
   sss: number;
   sssTint?: [number, number, number];
+  sheen?: number;
+  sheenTint?: [number, number, number];
+  cavityStrength?: number;
   normalScale: number;
   tex: TexturePair;
   uvScale?: number;
@@ -126,7 +129,8 @@ export type DrawMeshFn = (
   sy: number,
   sz: number,
   mat: MaterialSpec,
-  isViewmodel?: boolean
+  isViewmodel?: boolean,
+  castShadow?: boolean
 ) => void;
 
 export function phaseToMaterialGl(
@@ -137,43 +141,64 @@ export function phaseToMaterialGl(
   switch (phase) {
     case "ICE":
       return {
-        albedo: [0.561, 0.831, 0.961],
-        roughness: 0.1,
+        albedo: [0.54, 0.825, 0.96],
+        roughness: 0.09,
         metalness: 0.0,
-        sss: 0.55,
-        sssTint: [0.62, 0.9, 1.0],
-        normalScale: 0.18,
+        sss: 0.58,
+        sssTint: [0.58, 0.9, 1.0],
+        sheen: 0.0,
+        cavityStrength: 0.45,
+        normalScale: 0.2,
         tex: tex.ice,
-        emissive: 0.08,
+        uvScale: 2.5,
+        texWeight: 0.55,
+        emissive: 0.06,
         emissiveColor: [0.35, 0.78, 0.98],
       };
     case "HEAVY":
       return {
-        albedo: [0.761, 0.816, 0.863],
-        roughness: 0.48,
+        albedo: [0.735, 0.796, 0.855],
+        roughness: 0.34,
         metalness: 0.0,
-        sss: 0.22,
-        normalScale: 0.45,
-        tex: tex.snow,
+        sss: 0.2,
+        sssTint: [0.75, 0.86, 0.94],
+        sheen: 0.04,
+        cavityStrength: 0.65,
+        normalScale: 0.52,
+        tex: tex.slush,
+        uvScale: 2.2,
+        texWeight: 0.74,
       };
     case "OPTIMAL":
       return {
-        albedo: [0.867, 0.906, 0.957],
-        roughness: 0.62,
+        albedo: [0.855, 0.896, 0.948],
+        roughness: 0.58,
         metalness: 0.0,
-        sss: 0.26,
-        normalScale: 0.38,
-        tex: tex.snow,
+        sss: 0.24,
+        sssTint: [0.8, 0.9, 0.98],
+        sheen: 0.12,
+        sheenTint: [0.88, 0.93, 0.99],
+        cavityStrength: 0.55,
+        normalScale: 0.46,
+        tex: tex.packedSnow,
+        uvScale: 2.4,
+        texWeight: 0.68,
       };
     case "LIGHT":
     case "CRUMBLE":
       return {
         albedo: pal.lit,
-        roughness: 0.82,
+        roughness: 0.88,
         metalness: 0.0,
-        sss: 0.28,
-        normalScale: 0.35,
+        sss: 0.3,
+        sssTint: [0.84, 0.93, 1.0],
+        sheen: 0.28,
+        sheenTint: [0.92, 0.96, 1.0],
+        cavityStrength: 0.35,
+        normalScale: 0.38,
         tex: tex.snow,
+        uvScale: 2.5,
+        texWeight: 0.58,
       };
   }
 }
@@ -186,42 +211,63 @@ export function moistureToMaterialGl(
   switch (state) {
     case "FROZEN_ICE":
       return {
-        albedo: [0.525, 0.824, 0.961],
-        roughness: 0.1,
+        albedo: [0.54, 0.825, 0.96],
+        roughness: 0.09,
         metalness: 0.0,
-        sss: 0.55,
-        sssTint: [0.62, 0.9, 1.0],
-        normalScale: 0.18,
+        sss: 0.58,
+        sssTint: [0.58, 0.9, 1.0],
+        sheen: 0.0,
+        cavityStrength: 0.45,
+        normalScale: 0.2,
         tex: tex.ice,
-        emissive: 0.1,
+        uvScale: 2.5,
+        texWeight: 0.55,
+        emissive: 0.08,
         emissiveColor: [0.3, 0.75, 0.98],
       };
     case "MELTED":
       return {
-        albedo: [0.74, 0.8, 0.86],
-        roughness: 0.48,
+        albedo: [0.735, 0.796, 0.855],
+        roughness: 0.34,
         metalness: 0.0,
-        sss: 0.22,
-        normalScale: 0.45,
-        tex: tex.snow,
+        sss: 0.2,
+        sssTint: [0.75, 0.86, 0.94],
+        sheen: 0.04,
+        cavityStrength: 0.65,
+        normalScale: 0.52,
+        tex: tex.slush,
+        uvScale: 3.0,
+        texWeight: 0.74,
       };
     case "DRY_POWDER":
       return {
-        albedo: [0.91, 0.95, 1.0],
+        albedo: [0.935, 0.96, 0.992],
         roughness: 0.88,
         metalness: 0.0,
-        sss: 0.25,
-        normalScale: 0.35,
+        sss: 0.3,
+        sssTint: [0.84, 0.93, 1.0],
+        sheen: 0.28,
+        sheenTint: [0.92, 0.96, 1.0],
+        cavityStrength: 0.35,
+        normalScale: 0.38,
         tex: tex.snow,
+        uvScale: 3.0,
+        texWeight: 0.62,
       };
     case "PACKABLE":
       return {
         albedo: pal.lit,
-        roughness: 0.65,
+        roughness: 0.58,
         metalness: 0.0,
-        sss: 0.28,
-        normalScale: 0.35,
-        tex: tex.snow,
+        sss: 0.24,
+        sssTint: [0.8, 0.9, 0.98],
+        sheen: 0.12,
+        sheenTint: [0.88, 0.93, 0.99],
+        cavityStrength: 0.55,
+        normalScale: 0.46,
+        tex: tex.packedSnow,
+        uvScale: 3.0,
+        texWeight: 0.68,
       };
   }
 }

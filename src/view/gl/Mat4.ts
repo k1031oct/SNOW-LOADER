@@ -193,3 +193,62 @@ export function projectWorldToScreen(
     depth: cw,
   };
 }
+
+/** 正射影行列（シャドウマップ用） */
+export function orthoMat4(
+  left: number,
+  right: number,
+  bottom: number,
+  top: number,
+  near: number,
+  far: number,
+  out: Mat4 = new Float32Array(16)
+): Mat4 {
+  const lr = 1 / (left - right);
+  const bt = 1 / (bottom - top);
+  const nf = 1 / (near - far);
+  out.fill(0);
+  out[0] = -2 * lr;
+  out[5] = -2 * bt;
+  out[10] = 2 * nf;
+  out[12] = (left + right) * lr;
+  out[13] = (top + bottom) * bt;
+  out[14] = (far + near) * nf;
+  out[15] = 1;
+  return out;
+}
+
+/** ViewProj 行列から視錐台 6 平面 (ax+by+cz+d >= 0) を抽出する */
+export function extractFrustumPlanesMat4(vp: Mat4, out: Float32Array): void {
+  const setPlane = (idx: number, a: number, b: number, c: number, d: number) => {
+    const len = Math.hypot(a, b, c) || 1;
+    const o = idx * 4;
+    out[o] = a / len;
+    out[o + 1] = b / len;
+    out[o + 2] = c / len;
+    out[o + 3] = d / len;
+  };
+  // Left, Right, Bottom, Top, Near, Far
+  setPlane(0, vp[3] + vp[0], vp[7] + vp[4], vp[11] + vp[8], vp[15] + vp[12]);
+  setPlane(1, vp[3] - vp[0], vp[7] - vp[4], vp[11] - vp[8], vp[15] - vp[12]);
+  setPlane(2, vp[3] + vp[1], vp[7] + vp[5], vp[11] + vp[9], vp[15] + vp[13]);
+  setPlane(3, vp[3] - vp[1], vp[7] - vp[5], vp[11] - vp[9], vp[15] - vp[13]);
+  setPlane(4, vp[3] + vp[2], vp[7] + vp[6], vp[11] + vp[10], vp[15] + vp[14]);
+  setPlane(5, vp[3] - vp[2], vp[7] - vp[6], vp[11] - vp[10], vp[15] - vp[14]);
+}
+
+/** 球 (cx, cy, cz, r) が視錐台内にあるか判定する */
+export function isSphereInFrustumMat4(
+  planes: Float32Array,
+  cx: number,
+  cy: number,
+  cz: number,
+  r: number
+): boolean {
+  for (let i = 0; i < 6; i++) {
+    const o = i * 4;
+    const dist = planes[o] * cx + planes[o + 1] * cy + planes[o + 2] * cz + planes[o + 3];
+    if (dist < -r) return false;
+  }
+  return true;
+}

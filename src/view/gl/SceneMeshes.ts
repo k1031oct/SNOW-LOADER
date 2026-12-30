@@ -1,5 +1,7 @@
+import { CraftMeshLibrary, createCraftMeshLibraryCm } from "./CraftMeshes.js";
+
 /**
- * WebGL2 プリミティブメッシュ生成（直方体・球・円錐/ライトシャフト・円柱）
+ * WebGL2 プリミティブメッシュ生成（直方体・球・円錐/ライトシャフト・円柱＋工作素材メッシュ）
  * すべて頂点属性 (loc0: position, loc1: normal, loc2: uv) の単一 VAO 構成。
  */
 
@@ -15,6 +17,7 @@ export interface BasicMeshLibrary {
   cone: GlMesh;
   shaftCone: GlMesh;
   skyBox: GlMesh;
+  craft: CraftMeshLibrary;
 }
 
 export function createBasicMeshLibrary(gl: WebGL2RenderingContext): BasicMeshLibrary {
@@ -25,6 +28,7 @@ export function createBasicMeshLibrary(gl: WebGL2RenderingContext): BasicMeshLib
     cone: uploadMesh(gl, buildCylinderVerts(12, 0.0, 1.0)),
     shaftCone: uploadMesh(gl, buildCylinderVerts(16, 0.25, 1.0)),
     skyBox: uploadPosOnlyMesh(gl, buildSkyCubeVerts()),
+    craft: createCraftMeshLibraryCm(gl),
   };
 }
 

@@ -56,8 +56,8 @@
 
 | 階層 | モジュール | データ変換 / 描画内容 |
 | :--- | :--- | :--- |
-| **1. 座標変換** | `FirstPersonWorldRenderer` / `gl/*` | 論理座標 `(x:0..1000, y:0..640, z:height)` を WebGL2 右手系 `(worldX=x, worldY=z, worldZ=y)` へ 1:1 対応。 |
-| └─ **2. 描画パス** | `PbrShaders` / `ProceduralTextures` / `GlMaterials` / `SceneMeshes` / `WorldEnvironmentRenderer` / `WorldActorsRenderer` | L0 スカイドーム → L1 遠景校舎/時計塔/裸木/板塀 → L2 動的凹凸雪セル/城/城壁3区画/保管木箱/近距離立体 3D キャラ/飛翔雪玉（**空気遠視**・**PBR［Cook-Torrance GGX + 法線バンプ + 半球光 + 疑似 SSS + ACES］**・**体積光** を独立フラグ制御）→ L3 降雪/煙/冷気 → L4 手元ビューモデル（冬コート袖＋手袋＋小道具・フォグ除外・専用深度クリア）。 |
+| **1. 座標変換** | `FirstPersonWorldRenderer` / `gl/Mat4` | 論理座標 `(x:0..1000, y:0..640, z:height)` を WebGL2 右手系 `(worldX=x, worldY=z, worldZ=y)` へ 1:1 対応。視錐台 6 平面・太陽正射影行列を算出。 |
+| └─ **2. 描画パス** | `PbrShaders` / `ProceduralTextures` / `CraftTextureRecipes` / `GlMaterials` / `SceneMeshes` / `CraftMeshes` / `SnowFieldMesh` / `WorldEnvironmentRenderer` / `WorldActorsRenderer` | ShadowMap パス（`1024×1024` 5-tap PCF）→ L0 3 オクターブ冬空スカイドーム → L1 静的バッチ遠景校舎/時計塔/裸木/板塀 → L2 連続ハイトフィールド雪面 `33×13`・圧雪城壁 3 区画・保管木箱・学校備品（段ボール/ポリバケツ/木の看板/カラーコーン）・近距離 3D キャラ（衣装造形＋顔スタイライズ維持）・握り雪玉（**12 素材 PBR［Cavity AO + 局所 Roughness + Charlie Sheen + 疑似 SSS + ACES］**・**空気遠視**・**体積光**）→ L3 降雪/煙/冷気/接地 AO → L4 手元ビューモデル（毛糸手袋＋ウール袖＋塗装剥がれスコップ＋竹骨画用紙小判型うちわ）。`?craftStep=0..5` 段階切替および静的バッチ・視錐台カリング・2 段階 LOD・ダーティ更新間引き・動的 DPR 最適化を搭載。 |
 | └─ **3. オーバーレイ & HUD** | `FirstPersonOverlayRenderer` / `HudView` | 鋭角クロスヘア、チャージゲージ、視線フォーカス情報、ワールド投影ミニラベル。**城壁 3 区画ステータス HUD（敵・自軍それぞれの左/中/右 HP・Lv・開口赤警告）** と同寸 4 ボックスボトムメニュー（`DESIGN.md` 準拠：`border-radius: 0`・枠線なし色面・ライト/ダーク/システム連動テーマ）。ミニマップ・見下ろし切替なし。 |
 
 ### 2.5 勝敗・スコアリングデータフロー

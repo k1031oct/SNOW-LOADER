@@ -1,0 +1,206 @@
+{
+  "bench": [
+    {
+      "id": "00_baseline",
+      "file": "00_baseline.png",
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": true
+      },
+      "craftStep": 0,
+      "stage": "stage_1_standard",
+      "samples": 60,
+      "avgFps": 60,
+      "avgFrameMs": 16.67,
+      "p95FrameMs": 16.8,
+      "avgRenderCpuMs": 2.98,
+      "drawCalls": 333,
+      "triangles": 18192,
+      "resolutionScale": 1,
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "ready": true
+    },
+    {
+      "id": "01_snow_pbr",
+      "file": "01_snow_pbr.png",
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": true
+      },
+      "craftStep": 1,
+      "stage": "stage_1_standard",
+      "samples": 60,
+      "avgFps": 59.99,
+      "avgFrameMs": 16.67,
+      "p95FrameMs": 16.8,
+      "avgRenderCpuMs": 1.27,
+      "drawCalls": 312,
+      "triangles": 18696,
+      "resolutionScale": 1,
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "ready": true
+    },
+    {
+      "id": "02_viewmodel_tools",
+      "file": "02_viewmodel_tools.png",
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": true
+      },
+      "craftStep": 2,
+      "stage": "stage_1_standard",
+      "samples": 60,
+      "avgFps": 60,
+      "avgFrameMs": 16.67,
+      "p95FrameMs": 16.8,
+      "avgRenderCpuMs": 1.16,
+      "drawCalls": 312,
+      "triangles": 18732,
+      "resolutionScale": 1,
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "ready": true
+    },
+    {
+      "id": "03_craft_props",
+      "file": "03_craft_props.png",
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": true
+      },
+      "craftStep": 3,
+      "stage": "stage_1_standard",
+      "samples": 60,
+      "avgFps": 60,
+      "avgFrameMs": 16.67,
+      "p95FrameMs": 16.8,
+      "avgRenderCpuMs": 1.32,
+      "drawCalls": 408,
+      "triangles": 21694,
+      "resolutionScale": 1,
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "ready": true
+    },
+    {
+      "id": "04_sky_shadow",
+      "file": "04_sky_shadow.png",
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": true
+      },
+      "craftStep": 4,
+      "stage": "stage_1_standard",
+      "samples": 60,
+      "avgFps": 60,
+      "avgFrameMs": 16.67,
+      "p95FrameMs": 16.8,
+      "avgRenderCpuMs": 2.39,
+      "drawCalls": 562,
+      "triangles": 21356,
+      "resolutionScale": 1,
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "ready": true
+    },
+    {
+      "id": "05_optimized",
+      "file": "05_optimized.png",
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": true
+      },
+      "craftStep": 5,
+      "stage": "stage_1_standard",
+      "samples": 60,
+      "avgFps": 60.01,
+      "avgFrameMs": 16.67,
+      "p95FrameMs": 16.8,
+      "avgRenderCpuMs": 1.26,
+      "drawCalls": 362,
+      "triangles": 17446,
+      "resolutionScale": 1,
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "ready": true
+    }
+  ],
+  "stages": [
+    {
+      "stage": "stage_2_powder_blizzard",
+      "file": "stage_stage_2_powder_blizzard.png",
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": true
+      },
+      "craftStep": 5,
+      "samples": 60,
+      "avgFps": 60,
+      "avgFrameMs": 16.67,
+      "p95FrameMs": 16.8,
+      "avgRenderCpuMs": 1.06,
+      "drawCalls": 428,
+      "triangles": 20752,
+      "resolutionScale": 1,
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "ready": true
+    },
+    {
+      "stage": "stage_3_wet_spring",
+      "file": "stage_stage_3_wet_spring.png",
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": true
+      },
+      "craftStep": 5,
+      "samples": 60,
+      "avgFps": 59.99,
+      "avgFrameMs": 16.67,
+      "p95FrameMs": 16.8,
+      "avgRenderCpuMs": 1.26,
+      "drawCalls": 429,
+      "triangles": 20752,
+      "resolutionScale": 1,
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "ready": true
+    }
+  ],
+  "errors": [],
+  "failedUrls": [],
+  "capturedAt": "2026-12-30T15:31:32.816Z",
+  "play": {
+    "domAudit": {
+      "hasMinimapWord": false,
+      "hasTopdownToggleWord": false,
+      "hasWebGL2": true,
+      "toolBtnCount": 4,
+      "enemyWallSlotCount": 3,
+      "allyWallSlotCount": 3,
+      "toolRadius": "0px",
+      "toolBorderWidth": "0px"
+    },
+    "bench": {
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": true
+      },
+      "craftStep": 5,
+      "stage": "stage_1_standard",
+      "samples": 60,
+      "avgFps": 59.99,
+      "avgFrameMs": 16.67,
+      "p95FrameMs": 16.8,
+      "avgRenderCpuMs": 5.36,
+      "drawCalls": 352,
+      "triangles": 17724,
+      "resolutionScale": 1,
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "ready": true
+    }
+  }
+}
