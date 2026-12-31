@@ -16,6 +16,27 @@ implement one technique at a time, and verify each with a before/after screensho
 FPS check before keeping it. Source: Mike Yan's 5-term catalogue for AI-built Three.js
 games, adapted to this user's titles and rules.
 
+## Mandatory baseline (user-directed 2026-12-31)
+
+Three things are NOT optional candidates — they are in by default for any 3D visual
+work, because they move the look more than any single named technique below:
+
+1. **Lighting design** — deliberate light sources (placement, direction, colour
+   temperature), not default ambient wash.
+2. **Screen-space shadows** — SSAO / contact shadows class techniques, so objects
+   sit on the ground and in the scene instead of floating.
+3. **Screen-space reflections (SSR)** — reflective materials (ice, water, vinyl,
+   polished surfaces) must actually reflect; a flat matte colour on a reflective
+   material is a defect, not a style.
+
+Why this rule exists: in the SNOW LOADER craft-realism round (2026-12-30) no step
+touched reflections at all — planar reflections sat in the candidate list for two
+rounds and were skipped both times because the instruction never named them as
+required; the implementer treated PBR roughness as sufficient and the frozen
+surfaces came out flat. If a scene contains reflective materials and the
+instruction does not name the reflection technique as mandatory, it will not
+happen. The one-at-a-time workflow below still applies when adding these.
+
 ## The five techniques
 
 ### 1. Volumetric Lighting
