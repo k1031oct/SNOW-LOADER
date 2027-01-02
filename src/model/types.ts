@@ -18,6 +18,138 @@ export type ClassmateRole = "THROWER" | "MAKER" | "WALL_BUILDER" | "WALL_REINFOR
 /** 編成人数パターン（4人版／5人版） */
 export type TeamSizeVariant = 4 | 5;
 
+/** 要塞スタイルID（ステージ選択時の自陣編成・ステージごとの敵編成） */
+export type FortressStyleId = "BALANCED" | "AGGRESSIVE" | "FORTIFIED";
+
+/** 要塞化段階（0: 仮設雪壁 〜 5: 過剰バカ要塞） */
+export type FortressStageLevel = 0 | 1 | 2 | 3 | 4 | 5;
+
+/** 無法ペイロード（必殺技）種別 */
+export type SpecialPayloadKind =
+  | "EXPLOSIVE_SNOWBALL"
+  | "SNOW_EATER_PUPPY"
+  | "FLAME_DRONE"
+  | "SUPER_ICE_BALL";
+
+/** テーマモード（localStorage 永続化対象） */
+export type ThemeMode = "system" | "dark" | "light";
+
+/** ユーザー設定の永続化スキーマ（snow_loader_prefs_v1） */
+export interface UserPrefs {
+  themeMode: ThemeMode;
+  soundMuted: boolean;
+  allyFortressStyle: FortressStyleId;
+  guideSeen: boolean;
+}
+
+/** 要塞スタイルが持つ配置可能場所（枠）の定義 */
+export interface FortressSlotSpec {
+  id: string;
+  slotIndex: number;
+  label: string;
+  x: number;
+  /** 基準ライン（ALLY_UNIT_Y=278 / ENEMY_UNIT_Y=88）からのオフセット。負値=前進 */
+  yOffset: number;
+  /** 戦場3D標高（worldY >= 0） */
+  elevation: number;
+  throwRateMultiplier: number;
+  makerSpeedMultiplier: number;
+  buildSpeedMultiplier: number;
+  reinforceSpeedMultiplier: number;
+  damageTakenMultiplier: number;
+}
+
+/** 要塞スタイルの定義データ */
+export interface FortressStyleDef {
+  id: FortressStyleId;
+  name: string;
+  shortName: string;
+  summary: string;
+  wallHpMultiplier: number;
+  initialHpRatios: [number, number, number];
+  initialIceRatios: [number, number, number];
+  iceRatioBonus: number;
+  buildSpeedMultiplier: number;
+  slots: [FortressSlotSpec, FortressSlotSpec, FortressSlotSpec, FortressSlotSpec, FortressSlotSpec];
+}
+
+/** 空間物質場から導出される連続物性（相性表なしの創発計算用） */
+export interface WallPhysicsMetrics {
+  solidMass: number;
+  iceFraction: number;
+  waterFraction: number;
+  porosity: number;
+  thermalConductivity: number;
+  brittleness: number;
+  hardness: number;
+}
+
+/** クラスメイト個別の必殺技状態 */
+export interface UnitSpecialState {
+  payloadKind: SpecialPayloadKind;
+  chargeSec: number;
+  cooldownSec: number;
+  snowCost: number;
+  requiresFrozenIce: boolean;
+  autoFire: boolean;
+  readyNotified: boolean;
+  firedCount: number;
+}
+
+/** 着弾後に戦場上で自律稼働する無法ペイロード・エンティティ */
+export interface ActivePayload {
+  id: string;
+  team: TeamSide;
+  kind: SpecialPayloadKind;
+  ownerUnitId: string;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  hp: number;
+  maxHp: number;
+  remainSec: number;
+  maxDurationSec: number;
+  animPhase: number;
+  targetSlotIndex: number;
+  totalMassRemoved: number;
+  isAttackingWall: boolean;
+  hasDetonated: boolean;
+  piercedOwnWall?: boolean;
+  piercedEnemyWall?: boolean;
+  soundTimerSec: number;
+  lastBlastRadius?: number;
+}
+
+/** 融解により地面に発生した溶け水たまり（SSR反射対象） */
+export interface MeltPuddle {
+  id: string;
+  slotIndex: number;
+  team: TeamSide;
+  x: number;
+  y: number;
+  radius: number;
+  waterMass: number;
+  temperatureC: number;
+}
+
+/** 観測イベント（ローカルメモリ記録・検証用） */
+export interface TelemetryEvent {
+  atSec: number;
+  kind:
+    | "STYLE_SELECTED"
+    | "STRATEGY_TOGGLED"
+    | "SLOT_ASSIGNED"
+    | "SPECIAL_FIRED"
+    | "STAGE_CHANGED"
+    | "PAYLOAD_IMPACT"
+    | "MATCH_ENDED"
+    | "PREFS_SAVED";
+  detail: string;
+}
+
 /** 個人保管場所の水分・相状態 */
 export type StorageMoistureState = "DRY_POWDER" | "PACKABLE" | "MELTED" | "FROZEN_ICE";
 
@@ -229,6 +361,9 @@ export interface SnowCastle {
   width: number;
   hp: number;
   maxHp: number;
+  fortressStyle: FortressStyleId;
+  fortressStage: FortressStageLevel;
+  iceRatio: number;
 }
 
 /** 城前面の城壁区画（崩れた区画から城本体が狙われる2段構え） */
@@ -244,6 +379,14 @@ export interface CastleWallSection {
   maxHp: number;
   /** 強化レベル (0 ~ 3) */
   reinforceLevel: number;
+  /** 多孔質な雪の固相質量（空間物質場正本） */
+  snowMass: number;
+  /** 緻密な結晶氷の固相質量（空間物質場正本） */
+  iceMass: number;
+  /** 融解で生じた液相の水質量（SSR反射対象） */
+  meltWaterMass: number;
+  /** 区画代表温度 (℃) */
+  temperatureC: number;
 }
 
 /** 兵站自動化設備種別（G3 方針により本ラウンドでは無効化・型保持） */
@@ -309,6 +452,12 @@ export interface CombatUnit {
   storage: SnowStorage;
   /** キャラクターの見た目カラー */
   accentColor: string;
+  /** 現在アサインされている要塞配置枠インデックス (0..4) */
+  assignedSlotIndex: number;
+  /** 戦場3D標高（配置枠連動） */
+  elevation: number;
+  /** 個別の無法ペイロード必殺技状態 */
+  special: UnitSpecialState;
 }
 
 /** 飛翔中の雪玉（作る係→投げる係パス／両陣営の投擲弾） */
@@ -348,7 +497,11 @@ export interface VisualEffect {
     | "CASTLE_HIT"
     | "RUB_HEAT"
     | "FAN_COOL"
-    | "PASS_SPARK";
+    | "PASS_SPARK"
+    | "SPECIAL_BLAST"
+    | "FLAME_MELT"
+    | "PUPPY_CHOMP"
+    | "SUPER_ICE_HIT";
   x: number;
   y: number;
   label?: string;
@@ -383,6 +536,10 @@ export interface StageConfig {
   initialSnowDepth: number;
   /** ステージ攻略のヒント */
   strategyHint: string;
+  /** このステージの敵要塞スタイル */
+  enemyFortressStyle: FortressStyleId;
+  /** 敵陣営の必殺自律発動フラグ（本ラウンド既定 false） */
+  enemyAutoSpecial?: boolean;
 }
 
 /** スコア内訳 */
@@ -410,8 +567,14 @@ export interface GameUiState {
   stage: StageConfig;
   stages: StageConfig[];
   highScores: Record<string, number>;
+  prefs: UserPrefs;
   teamSize: TeamSizeVariant;
   teamSizeOverride: TeamSizeVariant | null;
+  allyFortressStyle: FortressStyleId;
+  enemyFortressStyle: FortressStyleId;
+  allyFortressStage: FortressStageLevel;
+  enemyFortressStage: FortressStageLevel;
+  strategyOpen: boolean;
   elapsedSec: number;
   packets: SpacePacketGrid;
   carrier: CarrierState;
@@ -424,6 +587,8 @@ export interface GameUiState {
   allies: CombatUnit[];
   enemies: CombatUnit[];
   projectiles: Projectile[];
+  activePayloads: ActivePayload[];
+  meltPuddles: MeltPuddle[];
   /** G3 無効化のため常に空配列 */
   facilities: Facility[];
   effects: VisualEffect[];
@@ -437,6 +602,10 @@ export interface GameUiState {
     wallsReinforced: number;
     castleDamageDealt: number;
     allyCastleDamageTaken: number;
+    specialsFired: number;
+    maxAllyFortressStage: FortressStageLevel;
+    maxEnemyFortressStage: FortressStageLevel;
+    payloadMassRemoved: number;
   };
   scoreBreakdown: ScoreBreakdown;
   soundMuted: boolean;

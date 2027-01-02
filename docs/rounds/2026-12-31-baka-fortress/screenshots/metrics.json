@@ -1,0 +1,408 @@
+{
+  "capturedAt": "2027-01-02T14:55:44.172Z",
+  "resolution": "1280x720",
+  "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+  "steps": {
+    "v00_baseline": {
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": true
+      },
+      "craftStep": 5,
+      "visualStep": 0,
+      "ssrEnabled": true,
+      "stage": "stage_1_standard",
+      "samples": 37,
+      "avgFps": 60.02,
+      "avgFrameMs": 16.66,
+      "p95FrameMs": 16.8,
+      "avgRenderCpuMs": 6.4,
+      "drawCalls": 388,
+      "triangles": 18298,
+      "resolutionScale": 1,
+      "useFloatGbuffer": true,
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "volumetricCheck": {
+        "WET": {
+          "opacity": 0.15,
+          "count": 3
+        },
+        "STANDARD": {
+          "opacity": 0.095,
+          "count": 3
+        },
+        "POWDER": {
+          "opacity": 0.045,
+          "count": 2
+        }
+      },
+      "ready": true
+    },
+    "v01_lighting": {
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": true
+      },
+      "craftStep": 5,
+      "visualStep": 1,
+      "ssrEnabled": true,
+      "stage": "stage_1_standard",
+      "samples": 40,
+      "avgFps": 60.01,
+      "avgFrameMs": 16.66,
+      "p95FrameMs": 17.1,
+      "avgRenderCpuMs": 5.49,
+      "drawCalls": 388,
+      "triangles": 18298,
+      "resolutionScale": 1,
+      "useFloatGbuffer": true,
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "volumetricCheck": {
+        "WET": {
+          "opacity": 0.15,
+          "count": 3
+        },
+        "STANDARD": {
+          "opacity": 0.095,
+          "count": 3
+        },
+        "POWDER": {
+          "opacity": 0.045,
+          "count": 2
+        }
+      },
+      "ready": true
+    },
+    "v02_ss_shadows": {
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": true
+      },
+      "craftStep": 5,
+      "visualStep": 2,
+      "ssrEnabled": true,
+      "stage": "stage_1_standard",
+      "samples": 31,
+      "avgFps": 60.03,
+      "avgFrameMs": 16.66,
+      "p95FrameMs": 16.7,
+      "avgRenderCpuMs": 5.67,
+      "drawCalls": 389,
+      "triangles": 18299,
+      "resolutionScale": 1,
+      "useFloatGbuffer": true,
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "volumetricCheck": {
+        "WET": {
+          "opacity": 0.15,
+          "count": 3
+        },
+        "STANDARD": {
+          "opacity": 0.095,
+          "count": 3
+        },
+        "POWDER": {
+          "opacity": 0.045,
+          "count": 2
+        }
+      },
+      "ready": true
+    },
+    "v03_ssr_ice_water": {
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": true
+      },
+      "craftStep": 5,
+      "visualStep": 3,
+      "ssrEnabled": true,
+      "stage": "stage_1_standard",
+      "samples": 41,
+      "avgFps": 60,
+      "avgFrameMs": 16.67,
+      "p95FrameMs": 16.8,
+      "avgRenderCpuMs": 6.46,
+      "drawCalls": 397,
+      "triangles": 18683,
+      "resolutionScale": 1,
+      "useFloatGbuffer": true,
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "volumetricCheck": {
+        "WET": {
+          "opacity": 0.15,
+          "count": 3
+        },
+        "STANDARD": {
+          "opacity": 0.095,
+          "count": 3
+        },
+        "POWDER": {
+          "opacity": 0.045,
+          "count": 2
+        }
+      },
+      "ready": true
+    },
+    "v03_ssr_off": {
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": true
+      },
+      "craftStep": 5,
+      "visualStep": 3,
+      "ssrEnabled": false,
+      "stage": "stage_1_standard",
+      "samples": 41,
+      "avgFps": 60,
+      "avgFrameMs": 16.67,
+      "p95FrameMs": 16.8,
+      "avgRenderCpuMs": 4.92,
+      "drawCalls": 397,
+      "triangles": 18683,
+      "resolutionScale": 1,
+      "useFloatGbuffer": true,
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "volumetricCheck": {
+        "WET": {
+          "opacity": 0.15,
+          "count": 3
+        },
+        "STANDARD": {
+          "opacity": 0.095,
+          "count": 3
+        },
+        "POWDER": {
+          "opacity": 0.045,
+          "count": 2
+        }
+      },
+      "ready": true
+    },
+    "v04_fortress_payloads": {
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": true
+      },
+      "craftStep": 5,
+      "visualStep": 4,
+      "ssrEnabled": true,
+      "stage": "stage_1_standard",
+      "samples": 40,
+      "avgFps": 60,
+      "avgFrameMs": 16.67,
+      "p95FrameMs": 16.8,
+      "avgRenderCpuMs": 6.57,
+      "drawCalls": 597,
+      "triangles": 30247,
+      "resolutionScale": 1,
+      "useFloatGbuffer": true,
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "volumetricCheck": {
+        "WET": {
+          "opacity": 0.15,
+          "count": 3
+        },
+        "STANDARD": {
+          "opacity": 0.095,
+          "count": 3
+        },
+        "POWDER": {
+          "opacity": 0.045,
+          "count": 2
+        }
+      },
+      "ready": true
+    },
+    "v04_ssr_off": {
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": true
+      },
+      "craftStep": 5,
+      "visualStep": 4,
+      "ssrEnabled": false,
+      "stage": "stage_1_standard",
+      "samples": 41,
+      "avgFps": 60.02,
+      "avgFrameMs": 16.66,
+      "p95FrameMs": 16.8,
+      "avgRenderCpuMs": 5.01,
+      "drawCalls": 597,
+      "triangles": 30247,
+      "resolutionScale": 1,
+      "useFloatGbuffer": true,
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "volumetricCheck": {
+        "WET": {
+          "opacity": 0.15,
+          "count": 3
+        },
+        "STANDARD": {
+          "opacity": 0.095,
+          "count": 3
+        },
+        "POWDER": {
+          "opacity": 0.045,
+          "count": 2
+        }
+      },
+      "ready": true
+    }
+  },
+  "stages": {
+    "stage_2_powder_blizzard": {
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": true
+      },
+      "craftStep": 5,
+      "visualStep": 4,
+      "ssrEnabled": true,
+      "stage": "stage_2_powder_blizzard",
+      "samples": 41,
+      "avgFps": 60,
+      "avgFrameMs": 16.67,
+      "p95FrameMs": 16.8,
+      "avgRenderCpuMs": 6.28,
+      "drawCalls": 696,
+      "triangles": 32207,
+      "resolutionScale": 1,
+      "useFloatGbuffer": true,
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "volumetricCheck": {
+        "WET": {
+          "opacity": 0.15,
+          "count": 3
+        },
+        "STANDARD": {
+          "opacity": 0.095,
+          "count": 3
+        },
+        "POWDER": {
+          "opacity": 0.045,
+          "count": 2
+        }
+      },
+      "ready": true
+    },
+    "stage_3_wet_spring": {
+      "flags": {
+        "atmosphericPerspective": true,
+        "pbr": true,
+        "volumetricLighting": true
+      },
+      "craftStep": 5,
+      "visualStep": 4,
+      "ssrEnabled": true,
+      "stage": "stage_3_wet_spring",
+      "samples": 42,
+      "avgFps": 60.01,
+      "avgFrameMs": 16.66,
+      "p95FrameMs": 16.9,
+      "avgRenderCpuMs": 4.44,
+      "drawCalls": 762,
+      "triangles": 35821,
+      "resolutionScale": 1,
+      "useFloatGbuffer": true,
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "volumetricCheck": {
+        "WET": {
+          "opacity": 0.15,
+          "count": 3
+        },
+        "STANDARD": {
+          "opacity": 0.095,
+          "count": 3
+        },
+        "POWDER": {
+          "opacity": 0.045,
+          "count": 2
+        }
+      },
+      "ready": true
+    }
+  },
+  "playBench": {
+    "flags": {
+      "atmosphericPerspective": true,
+      "pbr": true,
+      "volumetricLighting": true
+    },
+    "craftStep": 5,
+    "visualStep": 4,
+    "ssrEnabled": true,
+    "stage": "stage_1_standard",
+    "samples": 60,
+    "avgFps": 59.99,
+    "avgFrameMs": 16.67,
+    "p95FrameMs": 16.8,
+    "avgRenderCpuMs": 5.4,
+    "drawCalls": 433,
+    "triangles": 19871,
+    "resolutionScale": 1,
+    "useFloatGbuffer": true,
+    "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "volumetricCheck": {
+      "WET": {
+        "opacity": 0.15,
+        "count": 3
+      },
+      "STANDARD": {
+        "opacity": 0.095,
+        "count": 3
+      },
+      "POWDER": {
+        "opacity": 0.045,
+        "count": 2
+      }
+    },
+    "ready": true
+  },
+  "ssrDiff": {
+    "visualStep3": {
+      "fullChangedPct": 18.74,
+      "fullMeanRgbDiff": 7.16,
+      "centerChangedPct": 23.62,
+      "centerMeanRgbDiff": 9.97
+    },
+    "visualStep4": {
+      "fullChangedPct": 23.82,
+      "fullMeanRgbDiff": 8.52,
+      "centerChangedPct": 35.01,
+      "centerMeanRgbDiff": 13.35
+    }
+  },
+  "strategyPauseCheck": {
+    "timeBefore": "1.6s",
+    "timeAfter": "1.6s",
+    "frozen": true,
+    "slotButtons": 5
+  },
+  "domAudit": {
+    "toolBtnCount": 4,
+    "specialBtnCount": 4,
+    "toolRadius": "0px",
+    "toolBorderWidth": "0px",
+    "stratRadius": "0px",
+    "stratBorderWidth": "0px",
+    "hasMinimapWord": false,
+    "hasTopdownWord": false,
+    "hasWebGL2": true,
+    "playSpecialTexts": [
+      "8% / 雪55",
+      "6% / 雪75",
+      "7% / 雪65",
+      "11% / 雪40"
+    ]
+  },
+  "errors": [],
+  "failedUrls": []
+}

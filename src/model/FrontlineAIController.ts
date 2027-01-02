@@ -1,9 +1,23 @@
 import { DeterministicPrng } from "./DeterministicPrng.js";
+import {
+  getFortressStyleFs,
+  getSlotSpecFs,
+  resolveUnitSlotMultipliersFs,
+} from "./FortressStyleCatalog.js";
+import {
+  enrichWallIceRatioPf,
+  initWallMaterialPf,
+  stepWallFieldPf,
+  syncWallMassWithHpPf,
+  updateFortressStagePf,
+} from "./PayloadFieldEngine.js";
 import { SnowPhysicsEngine } from "./SnowPhysicsEngine.js";
+import { createInitialSpecialStateSc } from "./SpecialPayloadCatalog.js";
 import {
   CastleWallSection,
   ClassmateRole,
   CombatUnit,
+  FortressStyleId,
   Projectile,
   SnowballSpec,
   SnowCastle,
@@ -127,11 +141,12 @@ export class FrontlineAIController {
 
   constructor(private readonly physicsEngine: SnowPhysicsEngine) {}
 
-  /** ステージ開始時の両陣営（城・城壁3区画・役割分担クラスメイト）を生成する */
+  /** ステージ開始時の両陣営（城・城壁3区画・役割分担クラスメイト・要塞スタイル・5枠初期配置）を生成する */
   public createBattlefield(
     stage: StageConfig,
     prng: DeterministicPrng,
-    teamSizeOverride?: TeamSizeVariant | null
+    teamSizeOverride?: TeamSizeVariant | null,
+    allyFortressStyle: FortressStyleId = "BALANCED"
   ): {
     teamSize: TeamSizeVariant;
     allyCastle: SnowCastle;
@@ -142,8 +157,14 @@ export class FrontlineAIController {
     enemies: CombatUnit[];
   } {
     const teamSize: TeamSizeVariant = teamSizeOverride ?? stage.teamSize;
+    const enemyStyle: FortressStyleId = stage.enemyFortressStyle ?? "BALANCED";
     this.enemyLogisticsTimer = Math.min(0.6, stage.enemyLogisticsInterval * 0.3);
     this.projectileHitUnits.clear();
+
+    const allyWalls = this.createWallsForTeam("ALLY", ALLY_WALL_Y, stage, allyFortressStyle);
+    const enemyWalls = this.createWallsForTeam("ENEMY", ENEMY_WALL_Y, stage, enemyStyle);
+    const allySt = updateFortressStagePf(0, allyWalls, stage.wallBaseMaxHp);
+    const enemySt = updateFortressStagePf(0, enemyWalls, stage.wallBaseMaxHp);
 
     const allyCastle: SnowCastle = {
       team: "ALLY",
@@ -153,6 +174,9 @@ export class FrontlineAIController {
       width: CASTLE_WIDTH,
       hp: stage.castleMaxHp,
       maxHp: stage.castleMaxHp,
+      fortressStyle: allyFortressStyle,
+      fortressStage: allySt.stage,
+      iceRatio: allySt.averageIceRatio,
     };
 
     const enemyCastle: SnowCastle = {
@@ -163,12 +187,13 @@ export class FrontlineAIController {
       width: CASTLE_WIDTH,
       hp: stage.castleMaxHp,
       maxHp: stage.castleMaxHp,
+      fortressStyle: enemyStyle,
+      fortressStage: enemySt.stage,
+      iceRatio: enemySt.averageIceRatio,
     };
 
-    const allyWalls = this.createWallsForTeam("ALLY", ALLY_WALL_Y, stage.wallBaseMaxHp);
-    const enemyWalls = this.createWallsForTeam("ENEMY", ENEMY_WALL_Y, stage.wallBaseMaxHp);
-    const allies = this.createUnitsForTeam("ALLY", teamSize, stage, prng);
-    const enemies = this.createUnitsForTeam("ENEMY", teamSize, stage, prng);
+    const allies = this.createUnitsForTeam("ALLY", teamSize, stage, prng, allyFortressStyle);
+    const enemies = this.createUnitsForTeam("ENEMY", teamSize, stage, prng, enemyStyle);
 
     return {
       teamSize,
@@ -179,6 +204,20 @@ export class FrontlineAIController {
       allies,
       enemies,
     };
+  }
+
+  /** ユニットへ指定配置枠の座標・標高を反映する（個人保管箱座標は不変） */
+  public applyUnitSlotTransform(
+    unit: CombatUnit,
+    styleId: FortressStyleId,
+    slotIndex: number
+  ): void {
+    const slot = getSlotSpecFs(styleId, slotIndex);
+    unit.assignedSlotIndex = slot.slotIndex;
+    unit.homeX = slot.x;
+    unit.x = slot.x;
+    unit.y = unit.team === "ALLY" ? ALLY_UNIT_Y + slot.yOffset : ENEMY_UNIT_Y - slot.yOffset;
+    unit.elevation = slot.elevation;
   }
 
   /**
@@ -231,6 +270,14 @@ export class FrontlineAIController {
       );
     }
 
+    // 1.5 城壁物質場の同期と外気熱緩和・排水・再凍結
+    for (const w of allyWalls) {
+      stepWallFieldPf(w, stage.ambientTempC, dt);
+    }
+    for (const w of enemyWalls) {
+      stepWallFieldPf(w, stage.ambientTempC, dt);
+    }
+
     // 2. 敵クラスの簡易兵站AI（配布＋簡易温度管理）
     this.enemyLogisticsTimer -= dt;
     if (this.enemyLogisticsTimer <= 0) {
@@ -242,6 +289,7 @@ export class FrontlineAIController {
     this.stepTeamUnits(
       "ALLY",
       stage,
+      allyCastle.fortressStyle,
       allies,
       allyWalls,
       enemyWalls,
@@ -255,6 +303,7 @@ export class FrontlineAIController {
     this.stepTeamUnits(
       "ENEMY",
       stage,
+      enemyCastle.fortressStyle,
       enemies,
       enemyWalls,
       allyWalls,
@@ -324,6 +373,7 @@ export class FrontlineAIController {
             p.piercedOwnWall = true;
             const selfWallDmg = 32;
             ownWall.hp = Math.max(0, ownWall.hp - selfWallDmg);
+            syncWallMassWithHpPf(ownWall);
             events.iceFriendlyFireCount += 1;
             if (isAllyShot) {
               events.friendlyWallDamage += selfWallDmg;
@@ -351,6 +401,7 @@ export class FrontlineAIController {
           const wallDmg = computeWallDamage(p.spec);
           const hpBefore = oppWall.hp;
           oppWall.hp = Math.max(0, oppWall.hp - wallDmg);
+          syncWallMassWithHpPf(oppWall);
           events.wallBlockCount += 1;
 
           if (p.spec.phase === "ICE" && hpBefore <= wallDmg) {
@@ -398,7 +449,12 @@ export class FrontlineAIController {
         }
         hitSet.add(hitUnit.id);
 
-        const dmg = computeUnitDamage(p.spec);
+        const hitOwnerCastle = isAllyShot ? enemyCastle : allyCastle;
+        const slotMul = resolveUnitSlotMultipliersFs(
+          hitOwnerCastle.fortressStyle,
+          hitUnit.assignedSlotIndex
+        );
+        const dmg = Math.round(computeUnitDamage(p.spec) * slotMul.damageTaken);
         hitUnit.hp = Math.max(0, hitUnit.hp - dmg);
         events.hitCount += 1;
 
@@ -470,33 +526,54 @@ export class FrontlineAIController {
       }
     }
 
+    // 6. 要塞化段階 Stage 0〜5 の単方向投影更新
+    const allySt = updateFortressStagePf(allyCastle.fortressStage, allyWalls, stage.wallBaseMaxHp);
+    allyCastle.fortressStage = allySt.stage;
+    allyCastle.iceRatio = allySt.averageIceRatio;
+    const enemySt = updateFortressStagePf(enemyCastle.fortressStage, enemyWalls, stage.wallBaseMaxHp);
+    enemyCastle.fortressStage = enemySt.stage;
+    enemyCastle.iceRatio = enemySt.averageIceRatio;
+
     return events;
   }
 
   private createWallsForTeam(
     team: TeamSide,
     y: number,
-    wallBaseMaxHp: number
+    stage: StageConfig,
+    styleId: FortressStyleId
   ): CastleWallSection[] {
-    return WALL_SLOT_XS.map((x, slotIndex) => ({
-      id: `wall_${team.toLowerCase()}_${slotIndex}`,
-      team,
-      slotIndex,
-      x,
-      y,
-      width: WALL_SECTION_WIDTH,
-      // 中央区画のみ初期構築済み（75%）、左右は未構築で開口している
-      hp: slotIndex === 1 ? Math.round(wallBaseMaxHp * 0.75) : 0,
-      maxHp: wallBaseMaxHp,
-      reinforceLevel: 0,
-    }));
+    const style = getFortressStyleFs(styleId);
+    const maxHp = Math.round(stage.wallBaseMaxHp * style.wallHpMultiplier);
+    return WALL_SLOT_XS.map((x, slotIndex) => {
+      const hpRatio = style.initialHpRatios[slotIndex] ?? 0;
+      const iceRatio = style.initialIceRatios[slotIndex] ?? 0;
+      const wall: CastleWallSection = {
+        id: `wall_${team.toLowerCase()}_${slotIndex}`,
+        team,
+        slotIndex,
+        x,
+        y,
+        width: WALL_SECTION_WIDTH,
+        hp: Math.round(maxHp * hpRatio),
+        maxHp,
+        reinforceLevel: 0,
+        snowMass: 0,
+        iceMass: 0,
+        meltWaterMass: 0,
+        temperatureC: stage.ambientTempC,
+      };
+      initWallMaterialPf(wall, iceRatio, stage.ambientTempC);
+      return wall;
+    });
   }
 
   private createUnitsForTeam(
     team: TeamSide,
     teamSize: TeamSizeVariant,
     stage: StageConfig,
-    prng: DeterministicPrng
+    prng: DeterministicPrng,
+    styleId: FortressStyleId
   ): CombatUnit[] {
     const roles = getRolesForTeamSize(teamSize);
     const namePools = team === "ALLY" ? ALLY_NAMES : ENEMY_NAMES;
@@ -508,12 +585,22 @@ export class FrontlineAIController {
       WALL_REINFORCER: 0,
     };
 
-    const y = team === "ALLY" ? ALLY_UNIT_Y : ENEMY_UNIT_Y;
-
     return roles.map((role, slotOrder) => {
       const idx = usedCounts[role]++;
       const nameList = namePools[role];
-      const homeX = computeUnitHomeX(role, idx, teamSize);
+      // 4人版: slots[0..3]、5人版: slots[0..4] へ初期配置（BALANCED時は既存座標と完全一致）
+      const initSlotIdx =
+        role === "THROWER"
+          ? idx === 0
+            ? 0
+            : 4
+          : role === "MAKER"
+            ? 1
+            : role === "WALL_BUILDER"
+              ? 2
+              : 3;
+      const slot = getSlotSpecFs(styleId, initSlotIdx);
+      const y = team === "ALLY" ? ALLY_UNIT_Y + slot.yOffset : ENEMY_UNIT_Y - slot.yOffset;
 
       return {
         id: `${team.toLowerCase()}_${this.nextUnitId++}`,
@@ -521,9 +608,9 @@ export class FrontlineAIController {
         role,
         slotOrder,
         name: nameList[idx % nameList.length],
-        x: homeX,
+        x: slot.x,
         y,
-        homeX,
+        homeX: slot.x,
         vx: prng.range(-18, 18),
         hp: 100,
         maxHp: 100,
@@ -538,6 +625,9 @@ export class FrontlineAIController {
           0
         ),
         accentColor: colorPool[role],
+        assignedSlotIndex: slot.slotIndex,
+        elevation: slot.elevation,
+        special: createInitialSpecialStateSc(role, idx),
       };
     });
   }
@@ -603,6 +693,7 @@ export class FrontlineAIController {
   private stepTeamUnits(
     team: TeamSide,
     stage: StageConfig,
+    styleId: FortressStyleId,
     teamUnits: CombatUnit[],
     ownWalls: CastleWallSection[],
     oppWalls: CastleWallSection[],
@@ -614,6 +705,8 @@ export class FrontlineAIController {
     events: FrontlineStepEvents
   ): void {
     const isAlly = team === "ALLY";
+    const style = getFortressStyleFs(styleId);
+    const baseWallMax = Math.round(stage.wallBaseMaxHp * style.wallHpMultiplier);
     const throwers = teamUnits.filter((u) => u.role === "THROWER");
 
     for (const unit of teamUnits) {
@@ -631,6 +724,8 @@ export class FrontlineAIController {
         continue;
       }
 
+      const slotMul = resolveUnitSlotMultipliersFs(styleId, unit.assignedSlotIndex);
+
       switch (unit.role) {
         case "MAKER": {
           // 自身の保管雪が不足している場合、同陣営の投げる係の保管場所から雪を引き取る
@@ -643,7 +738,7 @@ export class FrontlineAIController {
 
           const receiver = this.pickThrowerForPass(throwers);
           if (unit.storage.snowAmount >= BALL_SNOW_COST && receiver) {
-            unit.workProgress += dt / 1.15;
+            unit.workProgress += (dt / 1.15) * slotMul.makerSpeed;
             if (unit.workProgress >= 1.0) {
               unit.workProgress = 0;
               const spec = this.physicsEngine.craftSnowballFromStorage(
@@ -665,7 +760,7 @@ export class FrontlineAIController {
 
         case "THROWER": {
           this.updateThrowerPatrol(unit, prng, dt);
-          unit.throwCooldown -= dt;
+          unit.throwCooldown -= dt * slotMul.throwRate;
           if (unit.throwCooldown <= 0 && unit.ammoQueue.length > 0) {
             const spec = unit.ammoQueue.shift()!;
             const target = this.pickThrowTarget(oppWalls, oppCastle);
@@ -691,7 +786,7 @@ export class FrontlineAIController {
           if (emptyWall && unit.storage.snowAmount >= WALL_BUILD_SNOW_COST) {
             // 対象区画付近へ移動
             unit.x += (emptyWall.x - unit.x) * Math.min(1, dt * 4);
-            unit.workProgress += dt / 1.8;
+            unit.workProgress += (dt / 1.8) * slotMul.buildSpeed;
             if (unit.workProgress >= 1.0) {
               unit.workProgress = 0;
               const stateSnapshot = unit.storage.moistureState;
@@ -708,14 +803,17 @@ export class FrontlineAIController {
 
               emptyWall.reinforceLevel = 0;
               if (stateSnapshot === "FROZEN_ICE") {
-                emptyWall.maxHp = stage.wallBaseMaxHp + 20;
+                emptyWall.maxHp = baseWallMax + 20;
                 emptyWall.hp = emptyWall.maxHp;
+                syncWallMassWithHpPf(emptyWall, Math.min(0.85, 0.55 + style.iceRatioBonus));
               } else if (stateSnapshot === "DRY_POWDER") {
-                emptyWall.maxHp = stage.wallBaseMaxHp;
-                emptyWall.hp = Math.round(stage.wallBaseMaxHp * 0.75);
+                emptyWall.maxHp = baseWallMax;
+                emptyWall.hp = Math.round(baseWallMax * 0.75);
+                syncWallMassWithHpPf(emptyWall, style.iceRatioBonus);
               } else {
-                emptyWall.maxHp = stage.wallBaseMaxHp;
+                emptyWall.maxHp = baseWallMax;
                 emptyWall.hp = emptyWall.maxHp;
+                syncWallMassWithHpPf(emptyWall, style.iceRatioBonus);
               }
 
               if (isAlly) {
@@ -743,7 +841,7 @@ export class FrontlineAIController {
           const targetWall = this.pickWallToReinforce(ownWalls);
           if (targetWall && unit.storage.snowAmount >= WALL_REINFORCE_SNOW_COST) {
             unit.x += (targetWall.x - unit.x) * Math.min(1, dt * 4);
-            unit.workProgress += dt / 1.6;
+            unit.workProgress += (dt / 1.6) * slotMul.reinforceSpeed;
             if (unit.workProgress >= 1.0) {
               unit.workProgress = 0;
               const isIceSnow = unit.storage.moistureState === "FROZEN_ICE";
@@ -759,14 +857,19 @@ export class FrontlineAIController {
               this.physicsEngine.updateStorageMoistureState(unit.storage);
 
               let label = "壁修理!";
+              const iceShare = isIceSnow ? Math.min(0.85, 0.55 + style.iceRatioBonus) : style.iceRatioBonus;
               if (targetWall.hp >= targetWall.maxHp - 8 && targetWall.reinforceLevel < 3) {
                 targetWall.reinforceLevel += 1;
                 targetWall.maxHp += 35;
                 targetWall.hp = Math.min(targetWall.maxHp, targetWall.hp + 40);
+                syncWallMassWithHpPf(targetWall, iceShare);
+                enrichWallIceRatioPf(targetWall, isIceSnow ? 0.25 : style.iceRatioBonus + 0.08);
                 label = `強化 Lv.${targetWall.reinforceLevel}!`;
               } else {
                 const heal = isIceSnow ? 60 : 45;
                 targetWall.hp = Math.min(targetWall.maxHp, targetWall.hp + heal);
+                syncWallMassWithHpPf(targetWall, iceShare);
+                if (isIceSnow) enrichWallIceRatioPf(targetWall, 0.22);
                 label = isIceSnow ? `氷補強 +${heal}` : `修理 +${heal}`;
               }
 
@@ -982,7 +1085,7 @@ export class FrontlineAIController {
       y: shooter.y + (kind === "ALLY_SHOT" ? -14 : 14),
       vx: (dx / dist) * speed,
       vy: (dy / dist) * speed,
-      z: 18,
+      z: 18 + shooter.elevation * 0.6,
       vz: spec.phase === "HEAVY" ? 105 : 125,
       spec,
       targetSlotIndex,

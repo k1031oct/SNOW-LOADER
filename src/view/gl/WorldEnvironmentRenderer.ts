@@ -1,3 +1,4 @@
+import { deriveWallPhysicsPf } from "../../model/PayloadFieldEngine.js";
 import {
   getStorageSlotBounds,
   GRID_COLS,
@@ -7,6 +8,7 @@ import {
 import { CastleWallSection, GameUiState } from "../../model/types.js";
 import { StaticBatchBuilderCm } from "./CraftMeshes.js";
 import { DrawDecalFn, drawSchoolCraftPropsCp } from "./CraftPropsRenderer.js";
+import { drawFortressStructureFr, drawWallMeltPoolsFr } from "./FortressRenderer.js";
 import {
   DrawMeshFn,
   GlStagePalette,
@@ -215,7 +217,7 @@ export function drawSchoolAndSceneryGl(
   };
   const concreteShadeMat: MaterialSpec = { ...concreteMat, albedo: pal.wallShade };
   const glassMat: MaterialSpec = {
-    albedo: [0.22, 0.3, 0.38], roughness: 0.14, metalness: 0.0, sss: 0.0, normalScale: 0.05, tex: tex.ice, uvScale: 1, texWeight: 0.15,
+    albedo: [0.22, 0.3, 0.38], roughness: 0.14, metalness: 0.0, sss: 0.0, normalScale: 0.05, tex: tex.ice, uvScale: 1, texWeight: 0.15, reflectivity: 0.4,
   };
   const glassLitMat: MaterialSpec = {
     ...glassMat, albedo: [0.95, 0.82, 0.56], emissive: 0.35, emissiveColor: [0.95, 0.75, 0.35],
@@ -301,7 +303,8 @@ export function drawCastlesAndWallsGl(
   state: GameUiState,
   pal: GlStagePalette,
   clock: number,
-  craftStep: number
+  craftStep: number,
+  visualStep = 4
 ): void {
   const box = meshes.box;
   const cyl = meshes.cylinder;
@@ -349,8 +352,17 @@ export function drawCastlesAndWallsGl(
     drawMesh(box, tx + 18, 94, ac.y + 12, 0, -wave, 0, 34, 18, 2.2, flagClothMat([0.788, 0.251, 0.157]));
   }
 
-  for (const wall of state.enemyWalls) drawWallSectionGl(drawMesh, meshes, tex, wall, clock, craftStep);
-  for (const wall of state.allyWalls) drawWallSectionGl(drawMesh, meshes, tex, wall, clock, craftStep);
+  for (const wall of state.enemyWalls) drawWallSectionGl(drawMesh, meshes, tex, wall, clock, craftStep, visualStep);
+  for (const wall of state.allyWalls) drawWallSectionGl(drawMesh, meshes, tex, wall, clock, craftStep, visualStep);
+
+  // visualStep=3 でも溶け水たまりSSR反射を比較できるよう先に溶け水たまりを描画
+  if (visualStep >= 3) {
+    drawWallMeltPoolsFr(drawMesh, meshes, tex, state.meltPuddles);
+  }
+  // visualStep=4: 過剰要塞 Stage 0〜5（高架氷アーチ・双頭尖塔）＆スタイル別造形
+  if (visualStep >= 4) {
+    drawFortressStructureFr(drawMesh, meshes, tex, state, pal, clock);
+  }
 }
 
 function drawWallSectionGl(
@@ -359,7 +371,8 @@ function drawWallSectionGl(
   tex: ProceduralTextureSet,
   wall: CastleWallSection,
   clock: number,
-  craftStep: number
+  craftStep: number,
+  visualStep: number
 ): void {
   const box = meshes.box;
   const visW = wall.width - 8;
@@ -386,12 +399,24 @@ function drawWallSectionGl(
     { albedo: [0.71, 0.845, 0.948], r: 0.34, sss: 0.38, sheen: 0.04, n: 0.35, tex: tex.ice },
     { albedo: [0.545, 0.788, 0.933], r: 0.22, sss: 0.48, sheen: 0.0, n: 0.26, tex: tex.ice },
   ];
+  const wm = deriveWallPhysicsPf(wall);
   const spec = lvSpecs[Math.min(3, Math.max(0, wall.reinforceLevel))];
-  const wallMat: MaterialSpec = {
-    albedo: spec.albedo, roughness: spec.r, metalness: 0, sss: spec.sss,
-    sssTint: wall.reinforceLevel >= 2 ? [0.58, 0.9, 1.0] : [0.84, 0.93, 1.0],
-    sheen: craftStep >= 1 ? spec.sheen : 0, cavityStrength: 0.78, normalScale: spec.n,
-    tex: spec.tex, uvScale: 3.2, texWeight: 0.74,
+  const isIcy = wall.reinforceLevel >= 2 || wm.iceFraction >= 0.25;
+  const wallRefl = visualStep >= 3 && isIcy ? Math.min(0.86, 0.56 + wm.iceFraction * 0.28 + wall.reinforceLevel * 0.04) : 0.0;
+    const wallMat: MaterialSpec = {
+    albedo: wm.iceFraction > 0.45 ? [0.28, 0.62, 0.88] : spec.albedo,
+    roughness: visualStep >= 3 && isIcy ? Math.max(0.06, 0.16 - wm.iceFraction * 0.09) : spec.r,
+    metalness: 0,
+    sss: spec.sss,
+    sssTint: isIcy ? [0.58, 0.9, 1.0] : [0.84, 0.93, 1.0],
+    sheen: craftStep >= 1 && !isIcy ? spec.sheen : 0,
+    cavityStrength: 0.78,
+    normalScale: isIcy ? 0.24 : spec.n,
+    tex: isIcy ? tex.ice : spec.tex,
+    uvScale: 3.2,
+    texWeight: 0.74,
+    reflectivity: wallRefl,
+    iceFlag: isIcy ? 1.0 : 0.0,
   };
 
   if (craftStep === 0) {
@@ -425,7 +450,8 @@ function drawWallSectionGl(
     for (let i = 0; i < count; i++) {
       const ix = wall.x - visW * 0.42 + (i / Math.max(1, count - 1)) * visW * 0.84;
       drawMesh(meshes.cone, ix, topY + 4, wall.y, Math.PI, 0, 0, 6, 8, 6, {
-        albedo: [0.58, 0.86, 0.98], roughness: 0.09, metalness: 0.0, sss: 0.58, sssTint: [0.58, 0.9, 1.0], normalScale: 0.2, tex: tex.ice,
+        albedo: [0.58, 0.86, 0.98], roughness: 0.08, metalness: 0.0, sss: 0.58, sssTint: [0.58, 0.9, 1.0], normalScale: 0.2, tex: tex.ice,
+        reflectivity: visualStep >= 3 ? 0.82 : 0.0, iceFlag: 1.0,
       });
     }
   }

@@ -1,6 +1,15 @@
-import { FacilityCatalogItem, FacilityKind, StageConfig } from "../model/types.js";
+import { normalizeFortressStyleIdFs, STAGE_ENEMY_STYLE_MAP_FS } from "../model/FortressStyleCatalog.js";
+import { FacilityCatalogItem, FacilityKind, StageConfig, ThemeMode, UserPrefs } from "../model/types.js";
 
 const HIGH_SCORE_STORAGE_KEY = "snow_loader_power_defense_high_scores_v1";
+const PREFS_STORAGE_KEY = "snow_loader_prefs_v1";
+
+const DEFAULT_PREFS_REPO: UserPrefs = {
+  themeMode: "system",
+  soundMuted: false,
+  allyFortressStyle: "BALANCED",
+  guideSeen: false,
+};
 
 /**
  * クラス対抗ステージ設定・ハイスコア永続化を担う Repository
@@ -30,6 +39,8 @@ export class StageDataRepository {
       initialSnowDepth: 82,
       strategyHint:
         "雪を集めて『作る係』『壁作り』『壁強化』へ配ろう。溶かしてから冷ますと最強・諸刃の『氷玉』が作れる！",
+      enemyFortressStyle: STAGE_ENEMY_STYLE_MAP_FS.stage_1_standard,
+      enemyAutoSpecial: false,
     },
     {
       id: "stage_2_powder_blizzard",
@@ -50,6 +61,8 @@ export class StageDataRepository {
       initialSnowDepth: 84,
       strategyHint:
         "氷点下のさらさら雪はそのままでは崩れ玉になる！保管場所を『擦って』摩擦熱と温度を上げて固めよう。",
+      enemyFortressStyle: STAGE_ENEMY_STYLE_MAP_FS.stage_2_powder_blizzard,
+      enemyAutoSpecial: false,
     },
     {
       id: "stage_3_wet_spring",
@@ -70,6 +83,8 @@ export class StageDataRepository {
       initialSnowDepth: 78,
       strategyHint:
         "高温多湿の雪は溶けて重くなりやすい！うちわで適度に冷やせば極上玉、-1℃以下まで冷やせば諸刃の氷玉になる！",
+      enemyFortressStyle: STAGE_ENEMY_STYLE_MAP_FS.stage_3_wet_spring,
+      enemyAutoSpecial: false,
     },
   ];
 
@@ -108,6 +123,7 @@ export class StageDataRepository {
   ];
 
   private memoryScores: Record<string, number> = {};
+  private memoryPrefs: UserPrefs = { ...DEFAULT_PREFS_REPO };
 
   /** 全ステージ一覧を取得する */
   public getStages(): StageConfig[] {
@@ -182,4 +198,55 @@ export class StageDataRepository {
     }
     return { ...this.memoryScores };
   }
+
+  /** ユーザー設定（テーマ・ミュート・既定自陣スタイル・初回ガイド視聴済み）を読み込む */
+  public loadPrefs(): UserPrefs {
+    try {
+      if (typeof globalThis.localStorage !== "undefined") {
+        const raw = globalThis.localStorage.getItem(PREFS_STORAGE_KEY);
+        if (raw) {
+          const p = JSON.parse(raw) as Partial<UserPrefs>;
+          this.memoryPrefs = {
+            themeMode: normalizeThemeModeRepo(p.themeMode),
+            soundMuted: Boolean(p.soundMuted),
+            allyFortressStyle: normalizeFortressStyleIdFs(p.allyFortressStyle),
+            guideSeen: Boolean(p.guideSeen),
+          };
+        }
+      }
+    } catch {
+      // ストレージ利用不可・破損JSON時はメモリ値/既定値へフォールバック
+    }
+    return { ...this.memoryPrefs };
+  }
+
+  /** ユーザー設定を部分更新して永続化する */
+  public savePrefs(patch: Partial<UserPrefs>): UserPrefs {
+    const cur = this.loadPrefs();
+    const next: UserPrefs = {
+      themeMode: patch.themeMode !== undefined ? normalizeThemeModeRepo(patch.themeMode) : cur.themeMode,
+      soundMuted: patch.soundMuted !== undefined ? Boolean(patch.soundMuted) : cur.soundMuted,
+      allyFortressStyle:
+        patch.allyFortressStyle !== undefined
+          ? normalizeFortressStyleIdFs(patch.allyFortressStyle)
+          : cur.allyFortressStyle,
+      guideSeen: patch.guideSeen !== undefined ? Boolean(patch.guideSeen) : cur.guideSeen,
+    };
+    this.memoryPrefs = next;
+    try {
+      if (typeof globalThis.localStorage !== "undefined") {
+        globalThis.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(next));
+      }
+    } catch {
+      // 無視
+    }
+    return { ...next };
+  }
+}
+
+function normalizeThemeModeRepo(value: unknown): ThemeMode {
+  if (value === "light" || value === "dark" || value === "system") {
+    return value;
+  }
+  return "system";
 }

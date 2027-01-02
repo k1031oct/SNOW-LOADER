@@ -1,28 +1,34 @@
 import { GameUiState, GraphicsFlags } from "../model/types.js";
+import { GbufferPassController } from "./gl/GbufferPassController.js";
 import { GL_STAGE_PALETTES, GlStagePalette, MaterialSpec } from "./gl/GlMaterials.js";
 import {
   composeModelMat4,
   createIdentityMat4,
   extractFrustumPlanesMat4,
+  invertMat4,
   lookAtMat4,
   Mat4,
   multiplyMat4,
   orthoMat4,
   perspectiveMat4,
 } from "./gl/Mat4.js";
+import { drawActivePayloadsPa } from "./gl/PayloadActorsRenderer.js";
 import {
   createGlProgram,
   DECAL_FRAG_SRC,
   DECAL_VERT_SRC,
   PBR_FRAG_SRC,
+  PBR_MRT_FRAG_SRC,
   PBR_VERT_SRC,
   SHADOW_FRAG_SRC,
   SHADOW_VERT_SRC,
   SKY_FRAG_SRC,
+  SKY_MRT_FRAG_SRC,
   SKY_VERT_SRC,
   VOL_FRAG_SRC,
   VOL_VERT_SRC,
 } from "./gl/PbrShaders.js";
+import { collectPointLightsPl } from "./gl/PointLightCollector.js";
 import { createProceduralTextureSet, ProceduralTextureSet } from "./gl/ProceduralTextures.js";
 import { BasicMeshLibrary, createBasicMeshLibrary, GlMesh } from "./gl/SceneMeshes.js";
 import { SnowFieldMeshSf } from "./gl/SnowFieldMesh.js";
@@ -43,6 +49,8 @@ import {
 export interface BenchSnapshot {
   flags: GraphicsFlags;
   craftStep: number;
+  visualStep: number;
+  ssrEnabled: boolean;
   stage: string;
   samples: number;
   avgFps: number;
@@ -52,7 +60,9 @@ export interface BenchSnapshot {
   drawCalls: number;
   triangles: number;
   resolutionScale: number;
+  useFloatGbuffer: boolean;
   renderer: string;
+  volumetricCheck: Record<string, { opacity: number; count: number }>;
   ready: boolean;
 }
 
@@ -62,24 +72,31 @@ interface ShadowPassItem {
 }
 
 /**
- * WebGL2 一人称 3D ワールドレンダラー（工作素材写実化＋最適化対応）
- * - ?craftStep=0..5 で段階比較（デフォルト 5＝全手法＋最適化ON）
- * - ShadowMap 1024px 5-tap PCF・静的バッチ統合・視錐台カリング・2段階LOD・動的DPRを搭載
+ * WebGL2 一人称 3D ワールドレンダラー（必須3基礎：光源設計・SS影・氷と溶け水SSR＋過剰要塞＋無法4種）
+ * - ?visualStep=0..4 で段階比較（デフォルト 4＝全手法ON）
+ * - ?ssr=0|1 で SSR 差分検証（既定 1）
+ * - Pass 0 ShadowMap → Pass 1 MRT 1パス → Pass 2 SS_COMPOSITE 1パス → 深度blit → Pass 3 透過/体積光 → Pass 4 Viewmodel
  */
 export class FirstPersonWorldRenderer {
   public readonly gl: WebGL2RenderingContext | null;
   public readonly flags: GraphicsFlags;
   public readonly craftStep: number;
+  public readonly visualStep: number;
+  public readonly ssrEnabled: boolean;
   public readonly benchMode: boolean;
   public readonly viewProj: Mat4 = createIdentityMat4();
   public width = 1280;
   public height = 720;
+  public initErrorMessage: string | null = null;
 
-  private readonly pbrProg: WebGLProgram | null = null;
-  private readonly skyProg: WebGLProgram | null = null;
+  private readonly pbrMrtProg: WebGLProgram | null = null;
+  private readonly pbrFwdProg: WebGLProgram | null = null;
+  private readonly skyMrtProg: WebGLProgram | null = null;
+  private readonly skyFwdProg: WebGLProgram | null = null;
   private readonly volProg: WebGLProgram | null = null;
   private readonly shadowProg: WebGLProgram | null = null;
   private readonly decalProg: WebGLProgram | null = null;
+  private readonly gbuffer: GbufferPassController | null = null;
   private readonly meshes: BasicMeshLibrary | null = null;
   private readonly textures: ProceduralTextureSet | null = null;
   private readonly snowField: SnowFieldMeshSf | null = null;
@@ -87,14 +104,19 @@ export class FirstPersonWorldRenderer {
   private readonly shadowFbo: WebGLFramebuffer | null = null;
   private readonly shadowTex: WebGLTexture | null = null;
 
-  private readonly uPbr: Record<string, WebGLUniformLocation | null> = {};
-  private readonly uSky: Record<string, WebGLUniformLocation | null> = {};
+  private readonly uPbrMrt: Record<string, WebGLUniformLocation | null> = {};
+  private readonly uPbrFwd: Record<string, WebGLUniformLocation | null> = {};
+  private readonly uSkyMrt: Record<string, WebGLUniformLocation | null> = {};
+  private readonly uSkyFwd: Record<string, WebGLUniformLocation | null> = {};
   private readonly uVol: Record<string, WebGLUniformLocation | null> = {};
   private readonly uShadow: Record<string, WebGLUniformLocation | null> = {};
   private readonly uDecal: Record<string, WebGLUniformLocation | null> = {};
+  private activeU: Record<string, WebGLUniformLocation | null> = {};
 
   private readonly tmpProj = createIdentityMat4();
+  private readonly tmpInvProj = createIdentityMat4();
   private readonly tmpView = createIdentityMat4();
+  private readonly tmpInvView = createIdentityMat4();
   private readonly tmpViewNoTrans = createIdentityMat4();
   private readonly tmpViewProjNoTrans = createIdentityMat4();
   private readonly tmpModel = createIdentityMat4();
@@ -110,6 +132,7 @@ export class FirstPersonWorldRenderer {
   private readonly decalQueue: Array<{ x: number; y: number; z: number; sx: number; sz: number; a: number }> = [];
 
   private clock = 0;
+  private renderedFrames = 0;
   private readonly frameSamples: number[] = [];
   private readonly cpuSamples: number[] = [];
   private glRendererLabel = "unknown";
@@ -121,8 +144,11 @@ export class FirstPersonWorldRenderer {
     const params =
       typeof window !== "undefined" ? new URLSearchParams(window.location.search) : new URLSearchParams();
     this.benchMode = params.get("bench") === "1";
+    const visRaw = params.get("visualStep");
+    this.visualStep = visRaw !== null ? Math.max(0, Math.min(4, Number(visRaw) || 0)) : 4;
     const stepRaw = params.get("craftStep");
     this.craftStep = stepRaw !== null ? Math.max(0, Math.min(5, Number(stepRaw) || 0)) : 5;
+    this.ssrEnabled = params.get("ssr") !== "0";
 
     this.flags = {
       atmosphericPerspective:
@@ -134,78 +160,90 @@ export class FirstPersonWorldRenderer {
 
     const gl = canvas.getContext("webgl2", { antialias: true, powerPreference: "high-performance" });
     this.gl = gl;
-    if (!gl) return;
-
-    const debugExt = gl.getExtension("WEBGL_debug_renderer_info");
-    this.glRendererLabel = debugExt
-      ? String(gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL))
-      : String(gl.getParameter(gl.RENDERER));
-
-    this.pbrProg = createGlProgram(gl, PBR_VERT_SRC, PBR_FRAG_SRC);
-    this.skyProg = createGlProgram(gl, SKY_VERT_SRC, SKY_FRAG_SRC);
-    this.volProg = createGlProgram(gl, VOL_VERT_SRC, VOL_FRAG_SRC);
-    this.shadowProg = createGlProgram(gl, SHADOW_VERT_SRC, SHADOW_FRAG_SRC);
-    this.decalProg = createGlProgram(gl, DECAL_VERT_SRC, DECAL_FRAG_SRC);
-
-    this.meshes = createBasicMeshLibrary(gl);
-    this.textures = createProceduralTextureSet(gl);
-    this.snowField = new SnowFieldMeshSf(gl);
-    this.staticBatches = createStaticSceneryBatchesWe(gl);
-
-    // 1024x1024 シャドウマップFBO
-    const sTex = gl.createTexture();
-    const sFbo = gl.createFramebuffer();
-    if (sTex && sFbo) {
-      gl.bindTexture(gl.TEXTURE_2D, sTex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, 1024, 1024, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, sFbo);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, sTex, 0);
-      gl.drawBuffers([gl.NONE]);
-      gl.readBuffer(gl.NONE);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      this.shadowTex = sTex;
-      this.shadowFbo = sFbo;
+    if (!gl) {
+      this.initErrorMessage = "このブラウザまたはGPU環境では WebGL2 が利用できません。";
+      return;
     }
 
-    for (const name of [
-      "uViewProj", "uModel", "uLightViewProj", "uUvScale", "uCamPos", "uSunDir", "uSunColor",
-      "uSunIntensity", "uHemiSky", "uHemiGround", "uHemiIntensity", "uAlbedo",
-      "uRoughness", "uMetalness", "uSss", "uSssTint", "uSheen", "uSheenTint",
-      "uCavityStrength", "uNormalScale", "uTexWeight", "uAlpha", "uEmissive", "uEmissiveColor",
-      "uUseAp", "uUsePbr", "uIsViewmodel", "uUseCraftPbr", "uUseShadow", "uUseSnowFieldBlend",
-      "uHazeColor", "uFogDensity", "uContrastCompMax",
-      "uAlbedoTex", "uNormalTex", "uShadowMap",
-      "uSnowPackedTex", "uSnowPackedNormal", "uSnowSlushTex", "uSnowSlushNormal",
-      "uGroundTex", "uGroundNormal",
-    ]) {
-      this.uPbr[name] = gl.getUniformLocation(this.pbrProg, name);
-    }
+    try {
+      const debugExt = gl.getExtension("WEBGL_debug_renderer_info");
+      this.glRendererLabel = debugExt
+        ? String(gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL))
+        : String(gl.getParameter(gl.RENDERER));
 
-    for (const name of [
-      "uViewProjNoTrans", "uSkyTop", "uSkyLow", "uCloudColor",
-      "uCloudAmount", "uSunDir", "uSunColor", "uUseAp", "uUseCraftSky",
-    ]) {
-      this.uSky[name] = gl.getUniformLocation(this.skyProg, name);
-    }
+      this.pbrMrtProg = createGlProgram(gl, PBR_VERT_SRC, PBR_MRT_FRAG_SRC);
+      this.pbrFwdProg = createGlProgram(gl, PBR_VERT_SRC, PBR_FRAG_SRC);
+      this.skyMrtProg = createGlProgram(gl, SKY_VERT_SRC, SKY_MRT_FRAG_SRC);
+      this.skyFwdProg = createGlProgram(gl, SKY_VERT_SRC, SKY_FRAG_SRC);
+      this.volProg = createGlProgram(gl, VOL_VERT_SRC, VOL_FRAG_SRC);
+      this.shadowProg = createGlProgram(gl, SHADOW_VERT_SRC, SHADOW_FRAG_SRC);
+      this.decalProg = createGlProgram(gl, DECAL_VERT_SRC, DECAL_FRAG_SRC);
+      this.gbuffer = new GbufferPassController(gl);
 
-    for (const name of ["uViewProj", "uModel", "uCamPos", "uShaftColor", "uBaseOpacity"]) {
-      this.uVol[name] = gl.getUniformLocation(this.volProg, name);
-    }
-    for (const name of ["uLightViewProj", "uModel"]) {
-      this.uShadow[name] = gl.getUniformLocation(this.shadowProg, name);
-    }
-    for (const name of ["uViewProj", "uModel", "uAlpha"]) {
-      this.uDecal[name] = gl.getUniformLocation(this.decalProg, name);
-    }
+      this.meshes = createBasicMeshLibrary(gl);
+      this.textures = createProceduralTextureSet(gl);
+      this.snowField = new SnowFieldMeshSf(gl);
+      this.staticBatches = createStaticSceneryBatchesWe(gl);
 
-    gl.enable(gl.DEPTH_TEST);
-    gl.enable(gl.CULL_FACE);
-    gl.cullFace(gl.BACK);
-    this.resize();
+      const sTex = gl.createTexture();
+      const sFbo = gl.createFramebuffer();
+      if (sTex && sFbo) {
+        gl.bindTexture(gl.TEXTURE_2D, sTex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, 1024, 1024, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, sFbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, sTex, 0);
+        gl.drawBuffers([gl.NONE]);
+        gl.readBuffer(gl.NONE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        this.shadowTex = sTex;
+        this.shadowFbo = sFbo;
+      }
+
+      const pbrNames = [
+        "uViewProj", "uView", "uModel", "uLightViewProj", "uUvScale", "uCamPos",
+        "uSunDir", "uSunColor", "uSunIntensity", "uRimDir", "uRimColor", "uRimIntensity",
+        "uHemiSky", "uHemiGround", "uHemiIntensity", "uPointCount", "uPointPosRadius", "uPointColorInt",
+        "uAlbedo", "uRoughness", "uMetalness", "uSss", "uSssTint", "uSheen", "uSheenTint",
+        "uCavityStrength", "uNormalScale", "uTexWeight", "uAlpha", "uEmissive", "uEmissiveColor",
+        "uReflectivity", "uWaterRipple", "uIceFlag", "uTime",
+        "uUseAp", "uUsePbr", "uIsViewmodel", "uUseCraftPbr", "uUseShadow", "uUseSnowFieldBlend",
+        "uUseMultiLight", "uHdrEncode", "uHazeColor", "uFogDensity", "uContrastCompMax",
+        "uAlbedoTex", "uNormalTex", "uShadowMap", "uSnowPackedTex", "uSnowPackedNormal",
+        "uSnowSlushTex", "uSnowSlushNormal", "uGroundTex", "uGroundNormal",
+      ];
+      for (const name of pbrNames) {
+        this.uPbrMrt[name] = gl.getUniformLocation(this.pbrMrtProg, name);
+        this.uPbrFwd[name] = gl.getUniformLocation(this.pbrFwdProg, name);
+      }
+      const skyNames = [
+        "uViewProjNoTrans", "uSkyTop", "uSkyLow", "uCloudColor",
+        "uCloudAmount", "uSunDir", "uSunColor", "uUseAp", "uUseCraftSky", "uHdrEncode",
+      ];
+      for (const name of skyNames) {
+        this.uSkyMrt[name] = gl.getUniformLocation(this.skyMrtProg, name);
+        this.uSkyFwd[name] = gl.getUniformLocation(this.skyFwdProg, name);
+      }
+      for (const name of ["uViewProj", "uModel", "uCamPos", "uShaftColor", "uBaseOpacity"]) {
+        this.uVol[name] = gl.getUniformLocation(this.volProg, name);
+      }
+      for (const name of ["uLightViewProj", "uModel"]) {
+        this.uShadow[name] = gl.getUniformLocation(this.shadowProg, name);
+      }
+      for (const name of ["uViewProj", "uModel", "uAlpha"]) {
+        this.uDecal[name] = gl.getUniformLocation(this.decalProg, name);
+      }
+
+      gl.enable(gl.DEPTH_TEST);
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.BACK);
+      this.resize();
+    } catch (err) {
+      this.initErrorMessage = `WebGL2 シェーダー初期化に失敗しました: ${err instanceof Error ? err.message : String(err)}`;
+    }
   }
 
   public resize(): void {
@@ -229,7 +267,18 @@ export class FirstPersonWorldRenderer {
 
   public render(state: GameUiState, dt: number, rawFrameMs?: number): void {
     const gl = this.gl;
-    if (!gl || !this.pbrProg || !this.skyProg || !this.volProg || !this.meshes || !this.textures || !this.snowField) {
+    if (
+      this.initErrorMessage ||
+      !gl ||
+      !this.pbrMrtProg ||
+      !this.pbrFwdProg ||
+      !this.skyMrtProg ||
+      !this.skyFwdProg ||
+      !this.volProg ||
+      !this.meshes ||
+      !this.textures ||
+      !this.snowField
+    ) {
       return;
     }
 
@@ -270,12 +319,14 @@ export class FirstPersonWorldRenderer {
 
     const aspect = this.width / Math.max(1, this.height);
     perspectiveMat4((60 * Math.PI) / 180, aspect, 1.0, 1800.0, this.tmpProj);
+    invertMat4(this.tmpProj, this.tmpInvProj);
 
     const cosP = Math.cos(pitch);
     const fwdX = Math.sin(yaw) * cosP;
     const fwdY = Math.sin(pitch);
     const fwdZ = -Math.cos(yaw) * cosP;
     lookAtMat4(camX, camY, camZ, camX + fwdX * 100, camY + fwdY * 100, camZ + fwdZ * 100, 0, 1, 0, this.tmpView);
+    invertMat4(this.tmpView, this.tmpInvView);
     multiplyMat4(this.tmpProj, this.tmpView, this.viewProj);
     extractFrustumPlanesMat4(this.viewProj, this.frustumPlanes);
 
@@ -283,80 +334,129 @@ export class FirstPersonWorldRenderer {
     this.tmpViewNoTrans[12] = 0; this.tmpViewNoTrans[13] = 0; this.tmpViewNoTrans[14] = 0;
     multiplyMat4(this.tmpProj, this.tmpViewNoTrans, this.tmpViewProjNoTrans);
 
-    // 太陽ライト正射影行列（校庭中心 (500, 12, 160)）
     const sLen = Math.hypot(pal.sunDir[0], pal.sunDir[1], pal.sunDir[2]) || 1;
-    const lx = (pal.sunDir[0] / sLen) * 520;
-    const ly = (pal.sunDir[1] / sLen) * 520;
-    const lz = (pal.sunDir[2] / sLen) * 520;
-    lookAtMat4(500 + lx, 12 + ly, 160 + lz, 500, 12, 220, 0, 1, 0, this.tmpLightView);
+    const snx = pal.sunDir[0] / sLen;
+    const sny = pal.sunDir[1] / sLen;
+    const snz = pal.sunDir[2] / sLen;
+    lookAtMat4(500 + snx * 520, 12 + sny * 520, 160 + snz * 520, 500, 12, 220, 0, 1, 0, this.tmpLightView);
     orthoMat4(-420, 420, -340, 340, 80, 980, this.tmpLightProj);
     multiplyMat4(this.tmpLightProj, this.tmpLightView, this.tmpLightViewProj);
 
+    const sunDirView: [number, number, number] = [
+      this.tmpView[0] * snx + this.tmpView[4] * sny + this.tmpView[8] * snz,
+      this.tmpView[1] * snx + this.tmpView[5] * sny + this.tmpView[9] * snz,
+      this.tmpView[2] * snx + this.tmpView[6] * sny + this.tmpView[10] * snz,
+    ];
+
+    const useMrt =
+      this.visualStep >= 2 &&
+      Boolean(this.gbuffer && this.gbuffer.ensureBuffers(this.canvas.width, this.canvas.height));
     const useCull = this.craftStep >= 5;
     const useLod = this.craftStep >= 5;
     const useBatches = this.craftStep >= 5;
-
-    // まずメインパス用に描画コマンドとシャドウキューを構築する（シャドウマップ描画を先に実行するため、先にキューだけ溜めるのではなく、メイン前にシャドウ対象を描く代わりに、ここでは描画前にシャドウ用に軽量キューか、あるいは先にメインパスではなくシャドウパス→メインパスの順にする）
-    // 注意：queue を先に集めるため、1フレーム前の shadowQueue または shadow専用の構築が一般的だが、
-    // ここでは main draw と同じ関数を「collectOnly」モードではなく、1パス目で drawMesh を呼ぶ時に shadowQueue へ積むと 1フレーム遅延になる。
-    // ただしベンチ静止カメラは不変で、実プレイでも1フレーム差は16msで視認不能だが、初回フレームから影が出るよう「シャドウ用キューを先に構築する」か、あるいは前フレームのキューを使う（初回は空）。
-    // もっとクリーンに：メイン描画の代わりに shadowQueue が空なら初回だけ先に環境・キャラをシャドウ描きするか、
-    // 先にメインと同じ draw* を dryRun で呼んで shadowQueue だけ積むのが最も確実！
-    // いや、もっとシンプル：前フレームでも良いが、?bench=1の1フレーム目から影が出るよう、shadowQueue 構築専用の軽量収集は不要で、
-    // FBOへシャドウを焼くタイミングを「描画前の独立ステップ」にするか、
-    // もしくは drawMesh に「recordShadowOnly」フラグを持たせて、shadowQueue を構築 → ShadowPass → MainPass の順に回せば 0遅延で完全に正確！
-    // しかし2回トラバースするのもCPU負荷が微増する。実際は 60フレーム計測なので2フレーム目以降は前フレームの shadowQueue で100%影がある。
-    // 念のため、shadowPass は「前回収集した shadowQueue」ではなく、今フレームで直接 drawSchool/Castles/Storage/Actors を shadowMode で描画…いや、それより dryRun の代わりに shadowPassDone 判定で、初回だけ2回回せば完璧かつ通常フレームは1回で済む！
-
-    gl.clearColor(pal.skyLow[0], pal.skyLow[1], pal.skyLow[2], 1.0);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    this.drawSky(pal);
+    const useMultiLight = this.visualStep >= 1;
+    const useSsShadows = this.visualStep >= 2;
+    const useSsr = this.visualStep >= 3 && this.ssrEnabled;
 
     const boundDrawMesh = this.drawMesh.bind(this);
     const boundDrawDecal = this.enqueueDecal.bind(this);
     const boundDrawSnow = this.drawSnowField.bind(this);
+    const pointLights = collectPointLightsPl(state, this.tmpCamPos, this.clock);
 
-    gl.useProgram(this.pbrProg);
-    this.bindCommonPbrUniforms(pal, false);
+    // Pass 1: MRT G-Buffer（visualStep >= 2）または Forward 直接描画
+    if (useMrt && this.gbuffer) {
+      this.gbuffer.beginGbufferPass(pal.skyLow);
+      this.drawSky(pal, true);
+      gl.useProgram(this.pbrMrtProg);
+      this.activeU = this.uPbrMrt;
+      this.bindCommonPbrUniforms(pal, false, useMultiLight, this.gbuffer.getHdrEncodeFlag(), pointLights);
+    } else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      gl.clearColor(pal.skyLow[0], pal.skyLow[1], pal.skyLow[2], 1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      this.drawSky(pal, false);
+      gl.useProgram(this.pbrFwdProg);
+      this.activeU = this.uPbrFwd;
+      this.bindCommonPbrUniforms(pal, false, useMultiLight, 0.0, pointLights);
+    }
 
     drawGroundAndSnowCellsGl(boundDrawMesh, boundDrawSnow, this.snowField, this.meshes, this.textures, state, pal, this.craftStep);
     drawSchoolAndSceneryGl(boundDrawMesh, this.meshes, this.textures, pal, this.staticBatches, useBatches);
-    drawCastlesAndWallsGl(boundDrawMesh, this.meshes, this.textures, state, pal, this.clock, this.craftStep);
+    drawCastlesAndWallsGl(boundDrawMesh, this.meshes, this.textures, state, pal, this.clock, this.craftStep, this.visualStep);
     drawStorageBoxesGl(boundDrawMesh, boundDrawDecal, this.meshes, this.textures, state, pal, this.craftStep, useCull, this.frustumPlanes);
     drawCharactersGl(boundDrawMesh, boundDrawDecal, this.meshes, this.textures, state, pal, this.clock, this.craftStep, useCull, useLod, this.frustumPlanes, this.tmpCamPos);
     drawProjectilesAndFxGl(boundDrawMesh, boundDrawDecal, this.meshes, this.textures, state, pal, this.craftStep, useCull, this.frustumPlanes);
+    if (this.visualStep >= 4) {
+      drawActivePayloadsPa(boundDrawMesh, boundDrawDecal, this.meshes, this.textures, state, pal, this.clock, true);
+    }
 
-    // Step 4+: 今フレームの shadowQueue を使って次フレーム用シャドウマップを更新（初回フレームも即座に反映したい場合は直後に1回だけ焼く）
+    // Pass 0: シャドウマップ更新
     if (this.craftStep >= 4 && this.shadowFbo && this.shadowProg) {
       this.renderShadowMapPass();
     }
 
+    // Pass 2: SS_COMPOSITE フルスクリーン合成＋深度 blit
+    if (useMrt && this.gbuffer) {
+      this.gbuffer.runCompositeAndBlitDepth({
+        proj: this.tmpProj,
+        invProj: this.tmpInvProj,
+        invView: this.tmpInvView,
+        sunDirView,
+        sunDirWorld: pal.sunDir,
+        sunColor: pal.sunColor,
+        skyTop: pal.skyTop,
+        skyLow: pal.skyLow,
+        rimColor: pal.rimColor,
+        hazeColor: pal.hazeColor,
+        fogDensity: pal.fogDensity,
+        contrastCompMax: pal.contrastCompMax,
+        useAp: this.flags.atmosphericPerspective,
+        useSsShadows,
+        useSsr,
+      });
+      this.drawCallCount++;
+      this.triangleCount++;
+    }
+
+    // Pass 3: 透過デカール・火炎ドローン二重火炎コーン・体積光
     if (this.craftStep >= 4 && this.decalQueue.length > 0) {
       this.drawDecalsPass();
     }
-
+    if (this.visualStep >= 4) {
+      gl.useProgram(this.pbrFwdProg);
+      this.activeU = this.uPbrFwd;
+      this.bindCommonPbrUniforms(pal, false, useMultiLight, 0.0, pointLights);
+      drawActivePayloadsPa(boundDrawMesh, null, this.meshes, this.textures, state, pal, this.clock, false);
+    }
     if (this.flags.volumetricLighting) {
       this.drawVolumetricShafts(pal);
     }
 
+    // Pass 4: 一人称手元ビューモデル（Depth Clear 後・SS効果から完全分離）
     if (isPlaying || this.benchMode) {
       gl.clear(gl.DEPTH_BUFFER_BIT);
-      gl.useProgram(this.pbrProg);
-      this.bindCommonPbrUniforms(pal, true);
+      gl.useProgram(this.pbrFwdProg);
+      this.activeU = this.uPbrFwd;
+      this.bindCommonPbrUniforms(pal, true, false, 0.0, pointLights);
       perspectiveMat4((56 * Math.PI) / 180, aspect, 0.05, 5.0, this.tmpVmProj);
-      gl.uniformMatrix4fv(this.uPbr.uViewProj, false, this.tmpVmProj);
+      gl.uniformMatrix4fv(this.activeU.uViewProj, false, this.tmpVmProj);
       drawFirstPersonViewmodelGl(boundDrawMesh, this.meshes, this.textures, state, pal, this.clock, this.craftStep);
     }
 
-    const renderCpuMs = performance.now() - renderStartMs;
-    const measuredFrameMs = rawFrameMs !== undefined && rawFrameMs > 0.1 ? rawFrameMs : Math.max(dt * 1000, renderCpuMs);
-    this.frameSamples.push(measuredFrameMs);
-    this.cpuSamples.push(renderCpuMs);
-    if (this.frameSamples.length > 60) {
-      this.frameSamples.shift();
-      this.cpuSamples.shift();
+    this.renderedFrames += 1;
+    // 初回シェーダーコンパイル直後のスパイク(10フレーム)を定常FPSサンプルから除外
+    if (this.renderedFrames > 10) {
+      const renderCpuMs = performance.now() - renderStartMs;
+      const measuredFrameMs = rawFrameMs !== undefined && rawFrameMs > 0.1 ? rawFrameMs : Math.max(dt * 1000, renderCpuMs);
+      this.frameSamples.push(measuredFrameMs);
+      this.cpuSamples.push(renderCpuMs);
+      if (this.frameSamples.length > 60) {
+        this.frameSamples.shift();
+        this.cpuSamples.shift();
+      }
+      this.publishBenchSnapshot(state.stage.id);
     }
-    this.publishBenchSnapshot(state.stage.id);
   }
 
   private updateDynamicResolution(state: GameUiState): void {
@@ -377,6 +477,7 @@ export class FirstPersonWorldRenderer {
     const gl = this.gl!;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
     gl.viewport(0, 0, 1024, 1024);
+    gl.drawBuffers([gl.NONE]);
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.useProgram(this.shadowProg!);
     gl.uniformMatrix4fv(this.uShadow.uLightViewProj, false, this.tmpLightViewProj);
@@ -389,6 +490,7 @@ export class FirstPersonWorldRenderer {
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.drawBuffers([gl.BACK]);
   }
 
   private enqueueDecal(x: number, y: number, z: number, sx: number, sz: number, a: number): void {
@@ -415,15 +517,23 @@ export class FirstPersonWorldRenderer {
     gl.disable(gl.BLEND);
   }
 
-  private bindCommonPbrUniforms(pal: GlStagePalette, isViewmodel: boolean): void {
+  private bindCommonPbrUniforms(
+    pal: GlStagePalette,
+    isViewmodel: boolean,
+    useMultiLight: boolean,
+    hdrEncode: number,
+    lights: { count: number; posRadius: Float32Array; colorInt: Float32Array }
+  ): void {
     const gl = this.gl!;
-    const u = this.uPbr;
+    const u = this.activeU;
     if (isViewmodel) {
       gl.uniform3f(u.uCamPos, 0, 0, 0);
+      gl.uniformMatrix4fv(u.uView, false, createIdentityMat4());
       gl.uniform1f(u.uIsViewmodel, 1.0);
       gl.uniform1f(u.uUseAp, 0.0);
     } else {
       gl.uniformMatrix4fv(u.uViewProj, false, this.viewProj);
+      gl.uniformMatrix4fv(u.uView, false, this.tmpView);
       gl.uniform3f(u.uCamPos, this.tmpCamPos[0], this.tmpCamPos[1], this.tmpCamPos[2]);
       gl.uniform1f(u.uIsViewmodel, 0.0);
       gl.uniform1f(u.uUseAp, this.flags.atmosphericPerspective ? 1.0 : 0.0);
@@ -433,14 +543,23 @@ export class FirstPersonWorldRenderer {
     gl.uniform1f(u.uUseCraftPbr, this.craftStep >= 1 ? 1.0 : 0.0);
     gl.uniform1f(u.uUseShadow, this.craftStep >= 4 && this.shadowTex ? 1.0 : 0.0);
     gl.uniform1f(u.uUseSnowFieldBlend, 0.0);
+    gl.uniform1f(u.uUseMultiLight, useMultiLight ? 1.0 : 0.0);
+    gl.uniform1f(u.uHdrEncode, hdrEncode);
+    gl.uniform1f(u.uTime, this.clock);
 
-    gl.uniform3f(u.uSunDir, pal.sunDir[0], pal.sunDir[1], pal.sunDir[2]);
-    gl.uniform3f(u.uSunColor, pal.sunColor[0], pal.sunColor[1], pal.sunColor[2]);
+    gl.uniform3fv(u.uSunDir, pal.sunDir);
+    gl.uniform3fv(u.uSunColor, pal.sunColor);
     gl.uniform1f(u.uSunIntensity, pal.sunIntensity);
-    gl.uniform3f(u.uHemiSky, pal.hemiSky[0], pal.hemiSky[1], pal.hemiSky[2]);
-    gl.uniform3f(u.uHemiGround, pal.hemiGround[0], pal.hemiGround[1], pal.hemiGround[2]);
+    gl.uniform3fv(u.uRimDir, pal.rimDir);
+    gl.uniform3fv(u.uRimColor, pal.rimColor);
+    gl.uniform1f(u.uRimIntensity, pal.rimIntensity);
+    gl.uniform3fv(u.uHemiSky, pal.hemiSky);
+    gl.uniform3fv(u.uHemiGround, pal.hemiGround);
     gl.uniform1f(u.uHemiIntensity, pal.hemiIntensity);
-    gl.uniform3f(u.uHazeColor, pal.hazeColor[0], pal.hazeColor[1], pal.hazeColor[2]);
+    gl.uniform1i(u.uPointCount, lights.count);
+    gl.uniform4fv(u.uPointPosRadius, lights.posRadius);
+    gl.uniform4fv(u.uPointColorInt, lights.colorInt);
+    gl.uniform3fv(u.uHazeColor, pal.hazeColor);
     gl.uniform1f(u.uFogDensity, pal.fogDensity);
     gl.uniform1f(u.uContrastCompMax, pal.contrastCompMax);
 
@@ -469,24 +588,24 @@ export class FirstPersonWorldRenderer {
 
   private applyMaterialUniforms(mat: MaterialSpec): void {
     const gl = this.gl!;
-    const u = this.uPbr;
+    const u = this.activeU;
     gl.uniform1f(u.uUvScale, mat.uvScale ?? 1.0);
-    gl.uniform3f(u.uAlbedo, mat.albedo[0], mat.albedo[1], mat.albedo[2]);
+    gl.uniform3fv(u.uAlbedo, mat.albedo);
     gl.uniform1f(u.uRoughness, mat.roughness);
     gl.uniform1f(u.uMetalness, mat.metalness);
     gl.uniform1f(u.uSss, mat.sss);
-    const st = mat.sssTint ?? [0.86, 0.94, 1.0];
-    gl.uniform3f(u.uSssTint, st[0], st[1], st[2]);
+    gl.uniform3fv(u.uSssTint, mat.sssTint ?? [0.86, 0.94, 1.0]);
     gl.uniform1f(u.uSheen, mat.sheen ?? 0.0);
-    const sht = mat.sheenTint ?? [0.95, 0.96, 1.0];
-    gl.uniform3f(u.uSheenTint, sht[0], sht[1], sht[2]);
+    gl.uniform3fv(u.uSheenTint, mat.sheenTint ?? [0.95, 0.96, 1.0]);
     gl.uniform1f(u.uCavityStrength, mat.cavityStrength ?? 0.5);
     gl.uniform1f(u.uNormalScale, mat.normalScale);
     gl.uniform1f(u.uTexWeight, mat.texWeight ?? 0.65);
     gl.uniform1f(u.uAlpha, mat.alpha ?? 1.0);
     gl.uniform1f(u.uEmissive, mat.emissive ?? 0.0);
-    const ec = mat.emissiveColor ?? [0, 0, 0];
-    gl.uniform3f(u.uEmissiveColor, ec[0], ec[1], ec[2]);
+    gl.uniform3fv(u.uEmissiveColor, mat.emissiveColor ?? [0, 0, 0]);
+    gl.uniform1f(u.uReflectivity, mat.reflectivity ?? 0.0);
+    gl.uniform1f(u.uWaterRipple, mat.waterRipple ?? 0.0);
+    gl.uniform1f(u.uIceFlag, mat.iceFlag ?? 0.0);
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, mat.tex.albedo);
@@ -496,14 +615,13 @@ export class FirstPersonWorldRenderer {
 
   private drawSnowField(mesh: SnowFieldMeshSf, mat: MaterialSpec): void {
     const gl = this.gl!;
-    const u = this.uPbr;
     composeModelMat4(0, 0, 0, 0, 0, 0, 1, 1, 1, this.tmpModel);
-    gl.uniformMatrix4fv(u.uModel, false, this.tmpModel);
-    gl.uniform1f(u.uUseSnowFieldBlend, 1.0);
+    gl.uniformMatrix4fv(this.activeU.uModel, false, this.tmpModel);
+    gl.uniform1f(this.activeU.uUseSnowFieldBlend, 1.0);
     this.applyMaterialUniforms(mat);
     gl.bindVertexArray(mesh.vao);
     gl.drawArrays(gl.TRIANGLES, 0, mesh.vertexCount);
-    gl.uniform1f(u.uUseSnowFieldBlend, 0.0);
+    gl.uniform1f(this.activeU.uUseSnowFieldBlend, 0.0);
     this.drawCallCount++;
     this.triangleCount += Math.round(mesh.vertexCount / 3);
   }
@@ -524,10 +642,9 @@ export class FirstPersonWorldRenderer {
     castShadow = false
   ): void {
     const gl = this.gl!;
-    const u = this.uPbr;
     const model = isViewmodel ? this.tmpVmModel : this.tmpModel;
     composeModelMat4(tx, ty, tz, rx, ry, rz, sx, sy, sz, model);
-    gl.uniformMatrix4fv(u.uModel, false, model);
+    gl.uniformMatrix4fv(this.activeU.uModel, false, model);
     this.applyMaterialUniforms(mat);
     gl.vertexAttrib4f(3, 0, 0, 0, 0);
 
@@ -537,10 +654,8 @@ export class FirstPersonWorldRenderer {
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.depthMask(false);
     }
-
     gl.bindVertexArray(mesh.vao);
     gl.drawArrays(gl.TRIANGLES, 0, mesh.vertexCount);
-
     if (useBlend) {
       gl.depthMask(true);
       gl.disable(gl.BLEND);
@@ -553,21 +668,24 @@ export class FirstPersonWorldRenderer {
     this.triangleCount += Math.round(mesh.vertexCount / 3);
   }
 
-  private drawSky(pal: GlStagePalette): void {
+  private drawSky(pal: GlStagePalette, isMrt: boolean): void {
     const gl = this.gl!;
+    const prog = isMrt ? this.skyMrtProg! : this.skyFwdProg!;
+    const u = isMrt ? this.uSkyMrt : this.uSkyFwd;
     gl.depthFunc(gl.LEQUAL);
     gl.depthMask(false);
     gl.cullFace(gl.FRONT);
-    gl.useProgram(this.skyProg!);
-    gl.uniformMatrix4fv(this.uSky.uViewProjNoTrans, false, this.tmpViewProjNoTrans);
-    gl.uniform3f(this.uSky.uSkyTop, pal.skyTop[0], pal.skyTop[1], pal.skyTop[2]);
-    gl.uniform3f(this.uSky.uSkyLow, pal.skyLow[0], pal.skyLow[1], pal.skyLow[2]);
-    gl.uniform3f(this.uSky.uCloudColor, pal.cloud[0], pal.cloud[1], pal.cloud[2]);
-    gl.uniform1f(this.uSky.uCloudAmount, pal.cloudAmount);
-    gl.uniform3f(this.uSky.uSunDir, pal.sunDir[0], pal.sunDir[1], pal.sunDir[2]);
-    gl.uniform3f(this.uSky.uSunColor, pal.sunColor[0], pal.sunColor[1], pal.sunColor[2]);
-    gl.uniform1f(this.uSky.uUseAp, this.flags.atmosphericPerspective ? 1.0 : 0.0);
-    gl.uniform1f(this.uSky.uUseCraftSky, this.craftStep >= 4 ? 1.0 : 0.0);
+    gl.useProgram(prog);
+    gl.uniformMatrix4fv(u.uViewProjNoTrans, false, this.tmpViewProjNoTrans);
+    gl.uniform3fv(u.uSkyTop, pal.skyTop);
+    gl.uniform3fv(u.uSkyLow, pal.skyLow);
+    gl.uniform3fv(u.uCloudColor, pal.cloud);
+    gl.uniform1f(u.uCloudAmount, pal.cloudAmount);
+    gl.uniform3fv(u.uSunDir, pal.sunDir);
+    gl.uniform3fv(u.uSunColor, pal.sunColor);
+    gl.uniform1f(u.uUseAp, this.flags.atmosphericPerspective ? 1.0 : 0.0);
+    gl.uniform1f(u.uUseCraftSky, this.craftStep >= 4 ? 1.0 : 0.0);
+    gl.uniform1f(u.uHdrEncode, isMrt && this.gbuffer ? this.gbuffer.getHdrEncodeFlag() : 0.0);
     gl.bindVertexArray(this.meshes!.skyBox.vao);
     gl.drawArrays(gl.TRIANGLES, 0, this.meshes!.skyBox.vertexCount);
     this.drawCallCount++;
@@ -583,8 +701,8 @@ export class FirstPersonWorldRenderer {
     gl.depthMask(false);
     gl.useProgram(this.volProg!);
     gl.uniformMatrix4fv(this.uVol.uViewProj, false, this.viewProj);
-    gl.uniform3f(this.uVol.uCamPos, this.tmpCamPos[0], this.tmpCamPos[1], this.tmpCamPos[2]);
-    gl.uniform3f(this.uVol.uShaftColor, pal.shaftColor[0], pal.shaftColor[1], pal.shaftColor[2]);
+    gl.uniform3fv(this.uVol.uCamPos, this.tmpCamPos);
+    gl.uniform3fv(this.uVol.uShaftColor, pal.shaftColor);
     gl.uniform1f(this.uVol.uBaseOpacity, pal.shaftOpacity);
 
     gl.bindVertexArray(this.meshes!.shaftCone.vao);
@@ -600,7 +718,6 @@ export class FirstPersonWorldRenderer {
       gl.drawArrays(gl.TRIANGLES, 0, this.meshes!.shaftCone.vertexCount);
       this.drawCallCount++;
     }
-
     gl.depthMask(true);
     gl.disable(gl.BLEND);
   }
@@ -609,15 +726,15 @@ export class FirstPersonWorldRenderer {
     if (typeof window === "undefined") return;
     const n = this.frameSamples.length;
     if (n === 0) return;
-    const sum = this.frameSamples.reduce((a, b) => a + b, 0);
-    const avgMs = sum / n;
-    const cpuSum = this.cpuSamples.reduce((a, b) => a + b, 0);
-    const avgCpuMs = cpuSum / Math.max(1, this.cpuSamples.length);
+    const avgMs = this.frameSamples.reduce((a, b) => a + b, 0) / n;
+    const avgCpuMs = this.cpuSamples.reduce((a, b) => a + b, 0) / Math.max(1, this.cpuSamples.length);
     const sorted = [...this.frameSamples].sort((a, b) => a - b);
     const p95 = sorted[Math.min(n - 1, Math.floor(n * 0.95))];
     const snap: BenchSnapshot = {
       flags: { ...this.flags },
       craftStep: this.craftStep,
+      visualStep: this.visualStep,
+      ssrEnabled: this.ssrEnabled,
       stage: stageId,
       samples: n,
       avgFps: avgMs > 0 ? Number((1000 / avgMs).toFixed(2)) : 0,
@@ -627,7 +744,13 @@ export class FirstPersonWorldRenderer {
       drawCalls: this.drawCallCount,
       triangles: this.triangleCount,
       resolutionScale: this.resolutionScale,
+      useFloatGbuffer: this.gbuffer ? this.gbuffer.useFloat : false,
       renderer: this.glRendererLabel,
+      volumetricCheck: {
+        WET: { opacity: GL_STAGE_PALETTES.WET.shaftOpacity, count: GL_STAGE_PALETTES.WET.shaftCount },
+        STANDARD: { opacity: GL_STAGE_PALETTES.STANDARD.shaftOpacity, count: GL_STAGE_PALETTES.STANDARD.shaftCount },
+        POWDER: { opacity: GL_STAGE_PALETTES.POWDER.shaftOpacity, count: GL_STAGE_PALETTES.POWDER.shaftCount },
+      },
       ready: n >= 30,
     };
     (window as unknown as { __snowLoaderBench?: BenchSnapshot }).__snowLoaderBench = snap;

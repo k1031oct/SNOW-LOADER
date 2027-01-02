@@ -1,20 +1,34 @@
-import { CastleWallSection, GameUiState, PlayerTool, TeamSizeVariant } from "../model/types.js";
+import { FORTRESS_STYLE_ORDER_FS, getFortressStyleFs } from "../model/FortressStyleCatalog.js";
+import {
+  CastleWallSection,
+  FortressStyleId,
+  GameUiState,
+  PlayerTool,
+  TeamSizeVariant,
+  ThemeMode,
+} from "../model/types.js";
 import { GameViewModel } from "../viewmodel/GameViewModel.js";
+import { SecondaryOverlaysView } from "./SecondaryOverlaysView.js";
+import { SpecialStripView } from "./SpecialStripView.js";
+import { StrategyOverlayView } from "./StrategyOverlayView.js";
 
-type ThemeMode = "system" | "dark" | "light";
-const THEME_ORDER: ThemeMode[] = ["system", "dark", "light"];
+const THEME_ORDER_HUD: ThemeMode[] = ["system", "dark", "light"];
 
 /**
  * 一人称視点 HUD・城壁3区画ステータス表示・同寸4ボックスボトムメニュー・
- * テーマ切替（system/dark/light）・タイトル/ガイド/リザルト画面を管理する DOM View
+ * 必殺技ストリップ・戦略画面・タイトル/設定/ガイド/クレジット/リザルトを統括する DOM View
  * （docs/team/DESIGN.md 準拠：鋭角・枠線なし色面・情報最小限・ミニマップなし）
  */
 export class HudView {
+  public readonly secondary: SecondaryOverlaysView;
+  private readonly strategyView: StrategyOverlayView;
+  private readonly specialStrip: SpecialStripView;
+
   private readonly titleOverlay: HTMLElement;
   private readonly resultOverlay: HTMLElement;
-  private readonly guideOverlay: HTMLElement;
   private readonly stageCardsEl: HTMLElement;
   private readonly teamSizeToggleEl: HTMLElement;
+  private readonly fortressStyleToggleEl: HTMLElement;
   private readonly hudStageName: HTMLElement;
   private readonly hudTime: HTMLElement;
   private readonly hudScore: HTMLElement;
@@ -35,14 +49,18 @@ export class HudView {
   private lastPhase = "";
   private lastTool = "";
   private lastOverrideKey = "";
-  private themeMode: ThemeMode = "system";
+  private lastStyleKey = "";
 
   constructor(private readonly viewModel: GameViewModel) {
+    this.secondary = new SecondaryOverlaysView(viewModel);
+    this.strategyView = new StrategyOverlayView(viewModel, (kind) => this.secondary.open(kind));
+    this.specialStrip = new SpecialStripView(viewModel);
+
     this.titleOverlay = mustElHud("title-overlay");
     this.resultOverlay = mustElHud("result-overlay");
-    this.guideOverlay = mustElHud("guide-overlay");
     this.stageCardsEl = mustElHud("stage-cards");
     this.teamSizeToggleEl = mustElHud("team-size-toggle");
+    this.fortressStyleToggleEl = mustElHud("fortress-style-toggle");
     this.hudStageName = mustElHud("hud-stage-name");
     this.hudTime = mustElHud("hud-time");
     this.hudScore = mustElHud("hud-score");
@@ -60,15 +78,17 @@ export class HudView {
     this.muteBtn = mustElHud("btn-mute") as HTMLButtonElement;
     this.themeBtn = mustElHud("btn-theme") as HTMLButtonElement;
 
-    this.applyTheme("system");
     this.bindStaticButtons();
     this.buildTeamSizeToggle();
+    this.buildFortressStyleToggle();
     this.buildToolbar();
   }
 
   /** GameUiState の変化を DOM へ反映する */
   public render(state: GameUiState): void {
-    document.body.dataset.mode = state.phase.toLowerCase();
+    const mode = state.prefs.themeMode;
+    this.themeBtn.textContent =
+      mode === "system" ? "テーマ: 自動" : mode === "dark" ? "テーマ: 暗" : "テーマ: 明";
 
     const overrideKey = String(state.teamSizeOverride ?? "default");
     if (this.lastOverrideKey !== overrideKey) {
@@ -81,6 +101,15 @@ export class HudView {
       if (state.phase === "TITLE") {
         this.renderStageCards(state);
       }
+    }
+
+    if (this.lastStyleKey !== state.allyFortressStyle) {
+      this.lastStyleKey = state.allyFortressStyle;
+      this.fortressStyleToggleEl
+        .querySelectorAll<HTMLButtonElement>("button[data-fortress-style]")
+        .forEach((btn) => {
+          btn.classList.toggle("active", btn.dataset.fortressStyle === state.allyFortressStyle);
+        });
     }
 
     if (this.lastPhase !== state.phase) {
@@ -106,24 +135,29 @@ export class HudView {
     }
 
     // 上部ミニマル情報
-    this.hudStageName.textContent = `${state.allyCastle.className} vs ${state.enemyCastle.className}（${state.teamSize}人）`;
+    const allyStName = getFortressStyleFs(state.allyFortressStyle).shortName;
+    const enemyStName = getFortressStyleFs(state.enemyFortressStyle).shortName;
+    this.hudStageName.textContent = `${state.allyCastle.className}[${allyStName}] vs ${state.enemyCastle.className}[${enemyStName}]（${state.teamSize}人）`;
     this.hudTime.textContent = `${state.elapsedSec.toFixed(1)}s`;
     this.hudScore.textContent = `${state.scoreBreakdown.totalScore} pt`;
     this.muteBtn.textContent = state.soundMuted ? "音 OFF" : "音 ON";
 
-    // 城耐久＆城壁3区画ステータス HUD（自軍視点の左・中・右）
+    // 城耐久＆要塞化段階＆城壁3区画ステータス HUD
     const enemyRatio = Math.max(0, Math.min(100, (state.enemyCastle.hp / Math.max(1, state.enemyCastle.maxHp)) * 100));
-    this.enemyCastleLabel.textContent = `敵 ${state.enemyCastle.className} ${Math.ceil(state.enemyCastle.hp)}/${state.enemyCastle.maxHp}`;
+    this.enemyCastleLabel.textContent = `敵 S${state.enemyFortressStage} ${state.enemyCastle.className} ${Math.ceil(state.enemyCastle.hp)}/${state.enemyCastle.maxHp}`;
     this.enemyCastleBar.style.width = `${enemyRatio}%`;
 
     const allyRatio = Math.max(0, Math.min(100, (state.allyCastle.hp / Math.max(1, state.allyCastle.maxHp)) * 100));
-    this.allyCastleLabel.textContent = `自 ${state.allyCastle.className} ${Math.ceil(state.allyCastle.hp)}/${state.allyCastle.maxHp}`;
+    this.allyCastleLabel.textContent = `自 S${state.allyFortressStage} ${state.allyCastle.className} ${Math.ceil(state.allyCastle.hp)}/${state.allyCastle.maxHp}`;
     this.allyCastleBar.style.width = `${allyRatio}%`;
 
     this.enemyWallSlotsEl.innerHTML = renderWallSlotHtml(state.enemyWalls, "ENEMY");
     this.allyWallSlotsEl.innerHTML = renderWallSlotHtml(state.allyWalls, "ALLY");
 
-    // 同寸4ボックスボトムメニュー（名称＋短いサマリ更新）
+    // 必殺技ストリップ（.special-btn）
+    this.specialStrip.render(state);
+
+    // 同寸4ボックスボトムメニュー（.tool-btn 4個厳密維持）
     if (this.lastTool !== state.selectedTool) {
       this.lastTool = state.selectedTool;
       this.toolbarEl.querySelectorAll<HTMLButtonElement>("button[data-tool]").forEach((btn) => {
@@ -148,18 +182,15 @@ export class HudView {
       .slice(0, 3)
       .map((n) => `<div class="notice notice-${n.tone.toLowerCase()}">${escapeHtmlHud(n.text)}</div>`)
       .join("");
+
+    // 戦略画面＆サブオーバーレイ描画
+    this.strategyView.render(state);
+    this.secondary.render(state);
   }
 
   private setToolSummary(tool: PlayerTool, text: string): void {
     const el = this.toolbarEl.querySelector(`[data-tool-summary="${tool}"]`);
     if (el) el.textContent = text;
-  }
-
-  private applyTheme(mode: ThemeMode): void {
-    this.themeMode = mode;
-    document.documentElement.dataset.theme = mode;
-    this.themeBtn.textContent =
-      mode === "system" ? "テーマ: 自動" : mode === "dark" ? "テーマ: 暗" : "テーマ: 明";
   }
 
   private bindStaticButtons(): void {
@@ -177,15 +208,49 @@ export class HudView {
       this.viewModel.toggleMute();
     });
     this.themeBtn.addEventListener("click", () => {
-      const idx = THEME_ORDER.indexOf(this.themeMode);
-      this.applyTheme(THEME_ORDER[(idx + 1) % THEME_ORDER.length]);
+      const cur = this.viewModel.getUiState().prefs.themeMode;
+      const idx = THEME_ORDER_HUD.indexOf(cur);
+      this.viewModel.updatePrefs({ themeMode: THEME_ORDER_HUD[(idx + 1) % THEME_ORDER_HUD.length] });
+    });
+    mustElHud("btn-strategy").addEventListener("click", () => {
+      this.viewModel.toggleStrategyOpen();
+    });
+    mustElHud("btn-settings").addEventListener("click", () => {
+      this.secondary.open(this.secondary.getActiveKind() === "settings" ? "none" : "settings");
     });
     mustElHud("btn-guide").addEventListener("click", () => {
-      this.guideOverlay.classList.toggle("hidden");
+      this.secondary.open(this.secondary.getActiveKind() === "guide" ? "none" : "guide");
     });
-    mustElHud("btn-guide-close").addEventListener("click", () => {
-      this.guideOverlay.classList.add("hidden");
+    mustElHud("btn-title-guide").addEventListener("click", () => {
+      this.secondary.open("guide");
     });
+    mustElHud("btn-title-settings").addEventListener("click", () => {
+      this.secondary.open("settings");
+    });
+    mustElHud("btn-title-credits").addEventListener("click", () => {
+      this.secondary.open("credits");
+    });
+  }
+
+  private buildFortressStyleToggle(): void {
+    this.fortressStyleToggleEl.innerHTML = FORTRESS_STYLE_ORDER_FS.map((id) => {
+      const s = getFortressStyleFs(id);
+      return `
+        <button class="style-btn" type="button" data-fortress-style="${id}">
+          <span class="style-btn-name">${escapeHtmlHud(s.shortName)}型</span>
+          <span class="style-btn-sub">${escapeHtmlHud(s.summary)}</span>
+        </button>
+      `;
+    }).join("");
+
+    this.fortressStyleToggleEl
+      .querySelectorAll<HTMLButtonElement>("button[data-fortress-style]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const styleId = btn.dataset.fortressStyle as FortressStyleId;
+          this.viewModel.setAllyFortressStyle(styleId);
+        });
+      });
   }
 
   private buildTeamSizeToggle(): void {
@@ -260,9 +325,13 @@ export class HudView {
       .map((s) => {
         const best = state.highScores[s.id] ?? 0;
         const effectiveSize = state.teamSizeOverride ?? s.teamSize;
+        const enemyStyle = getFortressStyleFs(s.enemyFortressStyle);
         return `
           <div class="stage-card">
-            <div class="stage-badge stage-${s.snowKind.toLowerCase()}">${s.snowKind} / ${effectiveSize}人版</div>
+            <div class="stage-badges">
+              <span class="stage-badge stage-${s.snowKind.toLowerCase()}">${s.snowKind} / ${effectiveSize}人版</span>
+              <span class="stage-badge stage-enemy-style">敵要塞: ${escapeHtmlHud(enemyStyle.shortName)}</span>
+            </div>
             <h3>${escapeHtmlHud(s.allyClassName)} vs ${escapeHtmlHud(s.enemyClassName)}</h3>
             <p class="stage-sub">${escapeHtmlHud(s.subtitle)}</p>
             <div class="stage-meta">
@@ -290,8 +359,10 @@ export class HudView {
       : "敗北";
     this.resultTitleEl.className = isVictory ? "result-victory" : "result-gameover";
 
+    const allyStyle = getFortressStyleFs(state.allyFortressStyle).shortName;
+    const enemyStyle = getFortressStyleFs(state.enemyFortressStyle).shortName;
     this.resultReasonEl.textContent = isVictory
-      ? `${state.allyCastle.className} vs ${state.enemyCastle.className}（${state.teamSize}人版・${state.elapsedSec.toFixed(1)}秒）`
+      ? `${state.allyCastle.className}[${allyStyle}] vs ${state.enemyCastle.className}[${enemyStyle}]（${state.teamSize}人版・${state.elapsedSec.toFixed(1)}秒）`
       : `${state.allyCastle.className}の雪の城が陥落した`;
 
     const b = state.scoreBreakdown;
@@ -299,7 +370,8 @@ export class HudView {
       <tr><th>敵城ダメージ (${b.castleDamageDealt} × 10)</th><td>${b.damagePoints} pt</td></tr>
       <tr><th>雪玉品質 (平均 ${b.averageQuality} × 20)</th><td>${b.qualityPoints} pt</td></tr>
       <tr><th>自城無傷ボーナス</th><td>${b.castleIntegrityBonus} pt</td></tr>
-      <tr><th>氷玉諸刃ダメージ（自軍壁）</th><td>${state.stats.friendlyWallDamage}</td></tr>
+      <tr><th>最高要塞段階（自 / 敵）</th><td>S${state.stats.maxAllyFortressStage} / S${state.stats.maxEnemyFortressStage}</td></tr>
+      <tr><th>無法必殺技発動 / 氷玉諸刃</th><td>${state.stats.specialsFired}回 / ${state.stats.friendlyWallDamage}</td></tr>
       <tr class="total-row"><th>最終スコア</th><td>${b.totalScore} pt</td></tr>
     `;
   }
@@ -315,8 +387,10 @@ function renderWallSlotHtml(walls: readonly CastleWallSection[], team: "ALLY" | 
         return `<div class="${breachCls}"><div class="ws-top"><span>${label}</span><span>開口</span></div><div class="ws-bar"><div class="ws-fill" style="width:0%"></div></div></div>`;
       }
       const ratio = Math.max(0, Math.min(100, (w.hp / Math.max(1, w.maxHp)) * 100));
+      const solid = Math.max(0.01, w.snowMass + w.iceMass);
+      const icePct = Math.round((w.iceMass / solid) * 100);
       const lvCls = `wall-slot lv-${Math.min(3, Math.max(0, w.reinforceLevel))} team-${team.toLowerCase()}`;
-      return `<div class="${lvCls}"><div class="ws-top"><span>${label} Lv.${w.reinforceLevel}</span><span>${Math.ceil(w.hp)}</span></div><div class="ws-bar"><div class="ws-fill" style="width:${ratio}%"></div></div></div>`;
+      return `<div class="${lvCls}"><div class="ws-top"><span>${label} Lv.${w.reinforceLevel} 氷${icePct}%</span><span>${Math.ceil(w.hp)}</span></div><div class="ws-bar"><div class="ws-fill" style="width:${ratio}%"></div></div></div>`;
     })
     .join("");
 }

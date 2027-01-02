@@ -16,6 +16,9 @@ export interface GlStagePalette {
   sunDir: [number, number, number];
   sunColor: [number, number, number];
   sunIntensity: number;
+  rimDir: [number, number, number];
+  rimColor: [number, number, number];
+  rimIntensity: number;
   hemiSky: [number, number, number];
   hemiGround: [number, number, number];
   hemiIntensity: number;
@@ -41,6 +44,9 @@ export const GL_STAGE_PALETTES: Record<SnowQualityKind, GlStagePalette> = {
     sunDir: [-0.48, 0.72, 0.5],
     sunColor: [1.0, 0.99, 0.97],
     sunIntensity: 1.55,
+    rimDir: [0.25, 0.42, -0.87],
+    rimColor: [0.72, 0.85, 1.0],
+    rimIntensity: 0.52,
     hemiSky: [0.62, 0.702, 0.8],
     hemiGround: [0.714, 0.745, 0.78],
     hemiIntensity: 0.85,
@@ -64,6 +70,9 @@ export const GL_STAGE_PALETTES: Record<SnowQualityKind, GlStagePalette> = {
     sunDir: [-0.62, 0.54, 0.57],
     sunColor: [0.86, 0.93, 1.0],
     sunIntensity: 1.25,
+    rimDir: [0.22, 0.38, -0.9],
+    rimColor: [0.65, 0.81, 1.0],
+    rimIntensity: 0.62,
     hemiSky: [0.424, 0.518, 0.659],
     hemiGround: [0.502, 0.565, 0.643],
     hemiIntensity: 0.78,
@@ -87,6 +96,9 @@ export const GL_STAGE_PALETTES: Record<SnowQualityKind, GlStagePalette> = {
     sunDir: [-0.38, 0.8, 0.46],
     sunColor: [1.0, 0.96, 0.88],
     sunIntensity: 1.9,
+    rimDir: [0.28, 0.46, -0.84],
+    rimColor: [0.78, 0.89, 1.0],
+    rimIntensity: 0.42,
     hemiSky: [0.643, 0.784, 0.91],
     hemiGround: [0.784, 0.776, 0.745],
     hemiIntensity: 0.75,
@@ -115,6 +127,12 @@ export interface MaterialSpec {
   alpha?: number;
   emissive?: number;
   emissiveColor?: [number, number, number];
+  /** SSR反射率 (0.0=非反射早期スキップ, 氷=0.58..0.86, 溶け水=0.82..0.94) */
+  reflectivity?: number;
+  /** 1.0=溶け水波紋法線あり */
+  waterRipple?: number;
+  /** 1.0=氷 Fresnel 補助強化 */
+  iceFlag?: number;
 }
 
 export type DrawMeshFn = (
@@ -142,7 +160,7 @@ export function phaseToMaterialGl(
     case "ICE":
       return {
         albedo: [0.54, 0.825, 0.96],
-        roughness: 0.09,
+        roughness: 0.08,
         metalness: 0.0,
         sss: 0.58,
         sssTint: [0.58, 0.9, 1.0],
@@ -154,20 +172,24 @@ export function phaseToMaterialGl(
         texWeight: 0.55,
         emissive: 0.06,
         emissiveColor: [0.35, 0.78, 0.98],
+        reflectivity: 0.82,
+        iceFlag: 1.0,
       };
     case "HEAVY":
       return {
         albedo: [0.735, 0.796, 0.855],
-        roughness: 0.34,
+        roughness: 0.14,
         metalness: 0.0,
         sss: 0.2,
         sssTint: [0.75, 0.86, 0.94],
         sheen: 0.04,
         cavityStrength: 0.65,
-        normalScale: 0.52,
+        normalScale: 0.42,
         tex: tex.slush,
         uvScale: 2.2,
         texWeight: 0.74,
+        reflectivity: 0.42,
+        waterRipple: 0.5,
       };
     case "OPTIMAL":
       return {
@@ -212,32 +234,36 @@ export function moistureToMaterialGl(
     case "FROZEN_ICE":
       return {
         albedo: [0.54, 0.825, 0.96],
-        roughness: 0.09,
+        roughness: 0.07,
         metalness: 0.0,
         sss: 0.58,
         sssTint: [0.58, 0.9, 1.0],
         sheen: 0.0,
         cavityStrength: 0.45,
-        normalScale: 0.2,
+        normalScale: 0.18,
         tex: tex.ice,
         uvScale: 2.5,
         texWeight: 0.55,
         emissive: 0.08,
         emissiveColor: [0.3, 0.75, 0.98],
+        reflectivity: 0.84,
+        iceFlag: 1.0,
       };
     case "MELTED":
       return {
-        albedo: [0.735, 0.796, 0.855],
-        roughness: 0.34,
+        albedo: [0.64, 0.74, 0.84],
+        roughness: 0.05,
         metalness: 0.0,
         sss: 0.2,
         sssTint: [0.75, 0.86, 0.94],
-        sheen: 0.04,
-        cavityStrength: 0.65,
-        normalScale: 0.52,
+        sheen: 0.0,
+        cavityStrength: 0.55,
+        normalScale: 0.26,
         tex: tex.slush,
         uvScale: 3.0,
-        texWeight: 0.74,
+        texWeight: 0.65,
+        reflectivity: 0.88,
+        waterRipple: 1.0,
       };
     case "DRY_POWDER":
       return {

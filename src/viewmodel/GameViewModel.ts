@@ -1,22 +1,30 @@
 import { DeterministicPrng } from "../model/DeterministicPrng.js";
 import { FirstPersonController } from "../model/FirstPersonController.js";
+import { normalizeFortressStyleIdFs } from "../model/FortressStyleCatalog.js";
 import { FrontlineAIController, getRoleLabel } from "../model/FrontlineAIController.js";
+import { syncMeltPuddlesPf } from "../model/PayloadFieldEngine.js";
 import { SnowPhysicsEngine } from "../model/SnowPhysicsEngine.js";
 import {
   getStorageSlotBounds,
   hitTestStorageSlot,
   SpacePacketEngine,
 } from "../model/SpacePacketEngine.js";
+import { SPECIAL_PAYLOAD_SPECS_SC } from "../model/SpecialPayloadCatalog.js";
+import { SpecialPayloadController } from "../model/SpecialPayloadController.js";
 import {
+  ActivePayload,
   BattleNotification,
   CarrierState,
   CastleWallSection,
   CombatUnit,
   FacilityCatalogItem,
   FirstPersonPlayerState,
+  FortressStageLevel,
+  FortressStyleId,
   GameOverReason,
   GamePhase,
   GameUiState,
+  MeltPuddle,
   PlayerTool,
   Projectile,
   ScoreBreakdown,
@@ -24,11 +32,13 @@ import {
   SpacePacketGrid,
   StageConfig,
   TeamSizeVariant,
+  UserPrefs,
   VisualEffect,
 } from "../model/types.js";
 import { StageDataRepository } from "../repository/StageDataRepository.js";
+import { TelemetryRingBuffer } from "./TelemetryRingBuffer.js";
 
-/** View 側へ通知する効果音トリガー */
+/** View 側へ通知する効果音トリガー（既存17種＋新規9種＝計26種） */
 export type SoundCue =
   | "SCOOP"
   | "DISTRIBUTE"
@@ -46,10 +56,23 @@ export type SoundCue =
   | "WALL_BLOCK"
   | "WALL_BUILD"
   | "VICTORY"
-  | "DEFEAT";
+  | "DEFEAT"
+  | "STRATEGY_OPEN"
+  | "STRATEGY_CLOSE"
+  | "SLOT_ASSIGN"
+  | "UI_TOGGLE"
+  | "SPECIAL_READY"
+  | "EXPLOSIVE_DETONATE"
+  | "PUPPY_CHOMP"
+  | "FLAME_DRONE_JET"
+  | "GIANT_ICE_SHATTER";
+
+export interface SoundCueOptions {
+  volumeScale?: number;
+}
 
 export type StateListener = (state: GameUiState) => void;
-export type SoundListener = (cue: SoundCue) => void;
+export type SoundListener = (cue: SoundCue, options?: SoundCueOptions) => void;
 
 /**
  * パワーディフェンス全体の状態管理と更新ループを統括する ViewModel
@@ -62,13 +85,18 @@ export class GameViewModel {
   private readonly spaceEngine = new SpacePacketEngine();
   private readonly physicsEngine = new SnowPhysicsEngine();
   private readonly frontlineAI = new FrontlineAIController(this.physicsEngine);
+  private readonly specialCtrl = new SpecialPayloadController();
   private readonly fpController = new FirstPersonController();
+  private readonly telemetry = new TelemetryRingBuffer();
 
   private phase: GamePhase = "TITLE";
   private gameOverReason: GameOverReason = "NONE";
   private stage: StageConfig;
+  private prefs: UserPrefs;
   private teamSize: TeamSizeVariant;
   private teamSizeOverride: TeamSizeVariant | null = null;
+  private allyFortressStyle: FortressStyleId;
+  private strategyOpen = false;
   private elapsedSec = 0;
   private packets: SpacePacketGrid;
   private carrier: CarrierState;
@@ -82,6 +110,8 @@ export class GameViewModel {
   private allies: CombatUnit[] = [];
   private enemies: CombatUnit[] = [];
   private projectiles: Projectile[] = [];
+  private activePayloads: ActivePayload[] = [];
+  private meltPuddles: MeltPuddle[] = [];
   private effects: VisualEffect[] = [];
   private notifications: BattleNotification[] = [];
   private prng = new DeterministicPrng(20261230);
@@ -93,6 +123,10 @@ export class GameViewModel {
   private wallsReinforced = 0;
   private castleDamageDealt = 0;
   private allyCastleDamageTaken = 0;
+  private specialsFired = 0;
+  private maxAllyFortressStage: FortressStageLevel = 0;
+  private maxEnemyFortressStage: FortressStageLevel = 0;
+  private payloadMassRemoved = 0;
   private soundMuted = false;
 
   private nextNoticeId = 1;
@@ -104,6 +138,9 @@ export class GameViewModel {
   private readonly soundListeners = new Set<SoundListener>();
 
   constructor(private readonly repository: StageDataRepository) {
+    this.prefs = this.repository.loadPrefs();
+    this.soundMuted = this.prefs.soundMuted;
+    this.allyFortressStyle = this.prefs.allyFortressStyle;
     this.stage = this.repository.getStages()[0];
     this.teamSize = this.stage.teamSize;
     this.packets = this.spaceEngine.createGrid(this.stage);
@@ -111,13 +148,20 @@ export class GameViewModel {
       this.stage.ambientTempC,
       this.stage.ambientHumidity
     );
-    const initial = this.frontlineAI.createBattlefield(this.stage, this.prng, null);
+    const initial = this.frontlineAI.createBattlefield(
+      this.stage,
+      this.prng,
+      null,
+      this.allyFortressStyle
+    );
     this.allyCastle = initial.allyCastle;
     this.enemyCastle = initial.enemyCastle;
     this.allyWalls = initial.allyWalls;
     this.enemyWalls = initial.enemyWalls;
     this.allies = initial.allies;
     this.enemies = initial.enemies;
+    this.maxAllyFortressStage = this.allyCastle.fortressStage;
+    this.maxEnemyFortressStage = this.enemyCastle.fortressStage;
     this.player = this.fpController.createInitialState();
   }
 
@@ -148,18 +192,23 @@ export class GameViewModel {
     this.emitState();
   }
 
-  /** 指定ステージでゲームを開始する（overrides でクラス名・人数等を差し替え可能） */
+  /** 指定ステージでゲームを開始する（overrides でクラス名・人数・敵スタイル等を差し替え可能） */
   public startStage(
     stageId: string,
     seed = Date.now(),
-    overrides?: Partial<StageConfig>
+    overrides?: Partial<StageConfig>,
+    allyStyleOverride?: FortressStyleId
   ): void {
     this.stage = this.repository.createStageConfig(stageId, overrides);
     const effectiveSize = overrides?.teamSize ?? this.teamSizeOverride ?? this.stage.teamSize;
     this.stage.teamSize = effectiveSize;
+    const effectiveAllyStyle = allyStyleOverride
+      ? normalizeFortressStyleIdFs(allyStyleOverride)
+      : this.allyFortressStyle;
     this.prng = new DeterministicPrng(seed);
     this.phase = "PLAYING";
     this.gameOverReason = "NONE";
+    this.strategyOpen = false;
     this.elapsedSec = 0;
     this.packets = this.spaceEngine.createGrid(this.stage);
     this.carrier = this.physicsEngine.createEmptyCarrier(
@@ -169,6 +218,8 @@ export class GameViewModel {
     this.selectedTool = "SCOOP_AND_DISTRIBUTE";
     this.player = this.fpController.createInitialState();
     this.projectiles = [];
+    this.activePayloads = [];
+    this.meltPuddles = [];
     this.effects = [];
     this.notifications = [];
     this.craftedQualities = [];
@@ -178,13 +229,18 @@ export class GameViewModel {
     this.wallsReinforced = 0;
     this.castleDamageDealt = 0;
     this.allyCastleDamageTaken = 0;
+    this.specialsFired = 0;
+    this.payloadMassRemoved = 0;
     this.lastRubSoundAt = -1;
     this.lastFanSoundAt = -1;
+    this.specialCtrl.reset();
+    this.telemetry.clear();
 
     const initial = this.frontlineAI.createBattlefield(
       this.stage,
       this.prng,
-      effectiveSize
+      effectiveSize,
+      effectiveAllyStyle
     );
     this.teamSize = initial.teamSize;
     this.allyCastle = initial.allyCastle;
@@ -193,6 +249,9 @@ export class GameViewModel {
     this.enemyWalls = initial.enemyWalls;
     this.allies = initial.allies;
     this.enemies = initial.enemies;
+    this.maxAllyFortressStage = this.allyCastle.fortressStage;
+    this.maxEnemyFortressStage = this.enemyCastle.fortressStage;
+    syncMeltPuddlesPf(this.meltPuddles, this.allyWalls, this.enemyWalls);
 
     this.pushNotice(
       `${this.stage.allyClassName} vs ${this.stage.enemyClassName}（${this.teamSize}人版）開戦！`,
@@ -209,11 +268,137 @@ export class GameViewModel {
     this.emitState();
   }
 
+  /** 自陣要塞スタイルを選択・永続化する */
+  public setAllyFortressStyle(styleId: FortressStyleId): void {
+    const normalized = normalizeFortressStyleIdFs(styleId);
+    this.allyFortressStyle = normalized;
+    this.prefs = this.repository.savePrefs({ allyFortressStyle: normalized });
+    this.telemetry.record("STYLE_SELECTED", this.elapsedSec, normalized);
+    this.emitSound("UI_TOGGLE");
+    this.emitState();
+  }
+
+  /** ユーザー設定を部分更新し永続化する */
+  public updatePrefs(patch: Partial<UserPrefs>): void {
+    this.prefs = this.repository.savePrefs(patch);
+    this.soundMuted = this.prefs.soundMuted;
+    if (patch.allyFortressStyle !== undefined) {
+      this.allyFortressStyle = this.prefs.allyFortressStyle;
+    }
+    this.telemetry.record("PREFS_SAVED", this.elapsedSec, JSON.stringify(patch));
+    this.emitState();
+  }
+
+  /** 初回ガイド視聴済みを記録する */
+  public markGuideSeen(): void {
+    if (!this.prefs.guideSeen) {
+      this.prefs = this.repository.savePrefs({ guideSeen: true });
+      this.emitState();
+    }
+  }
+
+  /** 時間停止を伴う戦略画面を開閉する */
+  public setStrategyOpen(open: boolean): boolean {
+    if (this.phase !== "PLAYING" && open) return false;
+    if (this.strategyOpen === open) return false;
+
+    this.strategyOpen = open;
+    if (open) {
+      this.fpController.cancelThrowCharge(this.player, this.allies);
+      this.fpController.setMoveInput(this.player, 0, 0);
+      this.player.pointerLocked = false;
+      this.emitSound("STRATEGY_OPEN");
+    } else {
+      this.emitSound("STRATEGY_CLOSE");
+    }
+    this.telemetry.record("STRATEGY_TOGGLED", this.elapsedSec, open ? "OPEN" : "CLOSE");
+    this.emitState();
+    return true;
+  }
+
+  /** 戦略画面開閉トグル */
+  public toggleStrategyOpen(): boolean {
+    return this.setStrategyOpen(!this.strategyOpen);
+  }
+
+  /**
+   * 配置枠の変更（戦略画面表示中のみ許可・4人版は空き枠移動/スワップ、5人版はスワップ）
+   */
+  public assignUnitToSlot(unitId: string, targetSlotIndex: number): boolean {
+    if (!this.strategyOpen || this.phase !== "PLAYING") return false;
+    if (targetSlotIndex < 0 || targetSlotIndex > 4) return false;
+    const unit = this.allies.find((u) => u.id === unitId);
+    if (!unit) return false;
+    if (unit.assignedSlotIndex === targetSlotIndex) return true;
+
+    const occupant = this.allies.find((u) => u.assignedSlotIndex === targetSlotIndex);
+    const oldSlot = unit.assignedSlotIndex;
+    this.frontlineAI.applyUnitSlotTransform(unit, this.allyCastle.fortressStyle, targetSlotIndex);
+    if (occupant) {
+      this.frontlineAI.applyUnitSlotTransform(occupant, this.allyCastle.fortressStyle, oldSlot);
+    }
+    this.telemetry.record("SLOT_ASSIGNED", this.elapsedSec, `${unit.name}->slot${targetSlotIndex}`);
+    this.emitSound("SLOT_ASSIGN");
+    this.emitState();
+    return true;
+  }
+
+  /** ユニットごとの必殺技自律発動 ON/OFF を切り替える */
+  public setUnitAutoFire(unitId: string, autoFire: boolean): boolean {
+    const unit = this.allies.find((u) => u.id === unitId);
+    if (!unit) return false;
+    unit.special.autoFire = autoFire;
+    this.emitSound("UI_TOGGLE");
+    this.emitState();
+    return true;
+  }
+
+  /** プレイヤーによる任意必殺技発動（戦略画面停止中は発射しない） */
+  public triggerUnitSpecial(unitIdOrSlot: string | number): boolean {
+    if (this.phase !== "PLAYING" || this.strategyOpen) return false;
+    const unit = this.findAllyUnit(unitIdOrSlot);
+    if (!unit) return false;
+
+    const res = this.specialCtrl.tryTrigger(
+      unit,
+      this.enemyWalls,
+      this.activePayloads,
+      this.effects,
+      this.strategyOpen,
+      this.phase === "PLAYING"
+    );
+    if (!res.triggered) {
+      this.pushNotice(
+        `${unit.name} [${SPECIAL_PAYLOAD_SPECS_SC[unit.special.payloadKind].shortName}]: ${res.reason}`,
+        "WARN"
+      );
+      this.emitSound("NO_AMMO");
+      this.emitState();
+      return false;
+    }
+
+    this.specialsFired += 1;
+    this.telemetry.record("SPECIAL_FIRED", this.elapsedSec, `MANUAL:${unit.special.payloadKind}`);
+    this.pushNotice(
+      `${unit.name}が『${SPECIAL_PAYLOAD_SPECS_SC[unit.special.payloadKind].name}』を発動！`,
+      "GOOD"
+    );
+    this.emitSound("THROW");
+    this.emitState();
+    return true;
+  }
+
+  /** テレメトリスナップショットを取得する */
+  public getTelemetrySnapshot() {
+    return this.telemetry.getSnapshot();
+  }
+
   /** タイトル画面へ戻る */
   public returnToTitle(): void {
     this.fpController.cancelThrowCharge(this.player, this.allies);
     this.fpController.setMoveInput(this.player, 0, 0);
     this.player.pointerLocked = false;
+    this.strategyOpen = false;
     this.phase = "TITLE";
     this.emitState();
   }
@@ -335,10 +520,9 @@ export class GameViewModel {
     );
   }
 
-  /** 音声ミュートを切り替える */
+  /** 音声ミュートを切り替える（localStorage 永続化） */
   public toggleMute(): void {
-    this.soundMuted = !this.soundMuted;
-    this.emitState();
+    this.updatePrefs({ soundMuted: !this.soundMuted });
   }
 
   /**
@@ -503,10 +687,10 @@ export class GameViewModel {
   }
 
   /**
-   * 1フレーム分のシミュレーション更新（DATA_FLOW.md のツリー順に実行）
+   * 1フレーム分のシミュレーション更新（戦略画面表示中は完全時間停止）
    */
   public tick(rawDt: number): void {
-    if (this.phase !== "PLAYING") return;
+    if (this.phase !== "PLAYING" || this.strategyOpen) return;
 
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
     this.elapsedSec += dt;
@@ -524,6 +708,9 @@ export class GameViewModel {
       dt
     );
 
+    const prevAllyStage = this.allyCastle.fortressStage;
+    const prevEnemyStage = this.enemyCastle.fortressStage;
+
     // 2. クラス対抗対戦AI・役割行動・弾道・城壁・城更新
     const events = this.frontlineAI.step(
       this.stage,
@@ -540,15 +727,69 @@ export class GameViewModel {
       dt
     );
 
+    // 2.5 無法ペイロード必殺技チャージ・自律発動・物質場投入
+    const spEvents = this.specialCtrl.step(
+      this.elapsedSec,
+      this.allies,
+      this.enemies,
+      this.allyWalls,
+      this.enemyWalls,
+      this.allyCastle,
+      this.enemyCastle,
+      this.activePayloads,
+      this.effects,
+      Boolean(this.stage.enemyAutoSpecial),
+      dt
+    );
+    syncMeltPuddlesPf(this.meltPuddles, this.allyWalls, this.enemyWalls);
+
     for (const spec of events.craftedSpecs) {
       this.craftedQualities.push(spec.qualityScore);
     }
     this.thrownCount += events.thrownCount;
-    this.friendlyWallDamage += events.friendlyWallDamage;
+    this.friendlyWallDamage += events.friendlyWallDamage + spEvents.friendlyWallDamage;
     this.wallsBuilt += events.wallsBuilt;
     this.wallsReinforced += events.wallsReinforced;
-    this.castleDamageDealt += events.enemyCastleDamageDealt;
-    this.allyCastleDamageTaken += events.allyCastleDamageTaken;
+    this.castleDamageDealt += events.enemyCastleDamageDealt + Math.round(spEvents.enemyCastleDamage);
+    this.allyCastleDamageTaken += events.allyCastleDamageTaken + Math.round(spEvents.allyCastleDamage);
+    this.specialsFired += spEvents.specialsFired;
+    this.payloadMassRemoved += spEvents.totalMassRemoved;
+
+    if (this.allyCastle.fortressStage > this.maxAllyFortressStage) {
+      this.maxAllyFortressStage = this.allyCastle.fortressStage;
+    }
+    if (this.enemyCastle.fortressStage > this.maxEnemyFortressStage) {
+      this.maxEnemyFortressStage = this.enemyCastle.fortressStage;
+    }
+    if (this.allyCastle.fortressStage !== prevAllyStage) {
+      this.telemetry.record("STAGE_CHANGED", this.elapsedSec, `ALLY:${this.allyCastle.fortressStage}`);
+    }
+    if (this.enemyCastle.fortressStage !== prevEnemyStage) {
+      this.telemetry.record("STAGE_CHANGED", this.elapsedSec, `ENEMY:${this.enemyCastle.fortressStage}`);
+    }
+
+    for (const r of spEvents.readyCues) {
+      if (r.team === "ALLY") this.emitSound("SPECIAL_READY");
+    }
+    for (const f of spEvents.firedCues) {
+      this.telemetry.record("SPECIAL_FIRED", this.elapsedSec, `${f.team}:${f.kind}`);
+      this.emitSound("THROW", f.team === "ENEMY" ? { volumeScale: 0.62 } : undefined);
+    }
+    for (const d of spEvents.detonateCues) {
+      this.emitSound("EXPLOSIVE_DETONATE", d.team === "ENEMY" ? { volumeScale: 0.62 } : undefined);
+    }
+    for (const c of spEvents.puppyChompCues) {
+      this.emitSound("PUPPY_CHOMP", c.team === "ENEMY" ? { volumeScale: 0.62 } : undefined);
+    }
+    for (const b of spEvents.puppyBounceCues) {
+      this.emitSound("WALL_BLOCK", b.team === "ENEMY" ? { volumeScale: 0.62 } : undefined);
+    }
+    for (const j of spEvents.flameJetCues) {
+      this.emitSound("FLAME_DRONE_JET", j.team === "ENEMY" ? { volumeScale: 0.62 } : undefined);
+    }
+    for (const s of spEvents.iceShatterCues) {
+      this.emitSound("GIANT_ICE_SHATTER", s.team === "ENEMY" ? { volumeScale: 0.62 } : undefined);
+    }
 
     if (events.enemyCastleDamageDealt > 0 || events.allyCastleDamageTaken > 0) {
       this.emitSound("CASTLE_HIT");
@@ -637,8 +878,15 @@ export class GameViewModel {
       stage: this.stage,
       stages: this.repository.getStages(),
       highScores: this.repository.loadHighScores(),
+      prefs: { ...this.prefs },
       teamSize: this.teamSize,
       teamSizeOverride: this.teamSizeOverride,
+      allyFortressStyle: this.phase === "TITLE" ? this.allyFortressStyle : this.allyCastle.fortressStyle,
+      enemyFortressStyle:
+        this.phase === "TITLE" ? this.stage.enemyFortressStyle : this.enemyCastle.fortressStyle,
+      allyFortressStage: this.allyCastle.fortressStage,
+      enemyFortressStage: this.enemyCastle.fortressStage,
+      strategyOpen: this.strategyOpen,
       elapsedSec: this.elapsedSec,
       packets: this.packets,
       carrier: { ...this.carrier },
@@ -655,6 +903,8 @@ export class GameViewModel {
       allies: this.allies,
       enemies: this.enemies,
       projectiles: this.projectiles,
+      activePayloads: this.activePayloads,
+      meltPuddles: this.meltPuddles,
       // G3 方針により旧設備は本ラウンドでは無効（常に空配列）
       facilities: [],
       effects: this.effects,
@@ -668,6 +918,10 @@ export class GameViewModel {
         wallsReinforced: this.wallsReinforced,
         castleDamageDealt: this.castleDamageDealt,
         allyCastleDamageTaken: this.allyCastleDamageTaken,
+        specialsFired: this.specialsFired,
+        maxAllyFortressStage: this.maxAllyFortressStage,
+        maxEnemyFortressStage: this.maxEnemyFortressStage,
+        payloadMassRemoved: Math.round(this.payloadMassRemoved),
       },
       scoreBreakdown,
       soundMuted: this.soundMuted,
@@ -720,10 +974,10 @@ export class GameViewModel {
     }
   }
 
-  private emitSound(cue: SoundCue): void {
+  private emitSound(cue: SoundCue, options?: SoundCueOptions): void {
     if (this.soundMuted) return;
     for (const listener of this.soundListeners) {
-      listener(cue);
+      listener(cue, options);
     }
   }
 }

@@ -138,14 +138,14 @@ function drawCharacterModelGl(
 
   const baseX = unit.x;
   const baseZ = unit.y;
-  const baseY = isDown ? 7.5 : breath;
+  const baseY = unit.elevation + (isDown ? 7.5 : breath);
   const bodyRoll = isDown ? Math.PI * 0.45 : 0;
   const bodyPitch = isStun ? -0.35 : working ? 0.18 : 0;
 
   if (craftStep >= 4) {
-    drawDecal(baseX, 0.22, baseZ, 26, 22, 0.34);
+    drawDecal(baseX, unit.elevation + 0.22, baseZ, 26, 22, 0.34);
   } else {
-    drawMesh(cyl, baseX, 0.25, baseZ, 0, 0, 0, 22, 0.4, 20, {
+    drawMesh(cyl, baseX, unit.elevation + 0.25, baseZ, 0, 0, 0, 22, 0.4, 20, {
       albedo: [0.1, 0.15, 0.22], roughness: 0.95, metalness: 0, sss: 0, normalScale: 0, tex: tex.ground, texWeight: 0,
     });
   }

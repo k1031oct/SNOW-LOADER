@@ -22,6 +22,12 @@
   --chalkboard-text: #f1eee4;
   --chalkboard-muted: #b8c2b9;
   --hanamaru-red: #d63c32;
+  --strategy-tint: rgba(22, 38, 58, 0.72);
+  --special-ready: #d94b1e;
+  --special-cool: #1b6d96;
+  --special-auto-on: #1b7a58;
+  --paper-vintage: #ebe3d2;
+  --accent-red-single: #b82924;
 }
 
 [data-theme="dark"] {
@@ -41,6 +47,12 @@
   --chalkboard-text: #f1eee4;
   --chalkboard-muted: #aeb8af;
   --hanamaru-red: #e0463c;
+  --strategy-tint: rgba(6, 12, 22, 0.78);
+  --special-ready: #f07442;
+  --special-cool: #5cb8e6;
+  --special-auto-on: #4ec094;
+  --paper-vintage: #2b2720;
+  --accent-red-single: #e0463c;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -61,6 +73,12 @@
     --chalkboard-text: #f1eee4;
     --chalkboard-muted: #aeb8af;
     --hanamaru-red: #e0463c;
+    --strategy-tint: rgba(6, 12, 22, 0.78);
+    --special-ready: #f07442;
+    --special-cool: #5cb8e6;
+    --special-auto-on: #4ec094;
+    --paper-vintage: #2b2720;
+    --accent-red-single: #e0463c;
   }
 }
 
@@ -690,4 +708,429 @@ body[data-mode="title"] .hud-top,
 body[data-mode="title"] .bottom-dock {
   opacity: 0.35;
   pointer-events: none;
+}
+
+/* --- 馬鹿ゲー化ラウンド追加UI（DESIGN.md 準拠：鋭角・枠線なし色面・情報最小） --- */
+.link-strategy {
+  background: var(--surface-l3);
+  color: var(--text-on-invert);
+}
+.link-strategy:hover {
+  background: var(--accent-team);
+  color: #f4f7fa;
+}
+
+/* 必殺技ストリップ（.tool-btn と分離した .special-btn） */
+.special-strip {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.special-btn {
+  height: 44px;
+  border: none;
+  background: var(--surface-l0);
+  color: var(--text-primary);
+  padding: 5px 8px 6px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: stretch;
+  cursor: pointer;
+  position: relative;
+}
+
+.special-btn:hover {
+  background: var(--surface-l2);
+}
+
+.special-btn.is-ready {
+  background: var(--surface-l2);
+  padding-left: 12px;
+}
+
+.special-btn.is-ready::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background: var(--special-ready);
+}
+
+.special-btn.is-ice.is-ready::before {
+  background: var(--special-cool);
+}
+
+.sp-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.sp-auto {
+  font-size: 9px;
+  padding: 1px 4px;
+  background: var(--surface-l1);
+  color: var(--text-muted);
+}
+
+.sp-auto.auto-on {
+  background: var(--special-auto-on);
+  color: #f4f7fa;
+}
+
+.sp-status {
+  font-size: 10px;
+  text-align: left;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.special-btn.is-ready .sp-status {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+.sp-track {
+  display: block;
+  width: 100%;
+  height: 3px;
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.sp-fill {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--special-ready);
+}
+
+.special-btn.is-ice .sp-fill {
+  background: var(--special-cool);
+}
+
+/* タイトル雰囲気（紙ベース色面＋赤1色アクセント限定適用） */
+.title-panel {
+  background: var(--paper-vintage);
+  width: min(940px, 100%);
+  padding: 24px 28px;
+}
+
+.title-panel .eyebrow {
+  color: var(--accent-red-single);
+}
+
+.title-panel .btn-primary {
+  background: var(--accent-red-single);
+}
+
+.setup-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: flex-start;
+  margin-bottom: 14px;
+}
+
+.setup-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.setup-style-group {
+  flex: 1;
+  min-width: 340px;
+}
+
+.fortress-style-toggle {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.style-btn {
+  border: none;
+  background: var(--surface-l2);
+  color: var(--text-primary);
+  padding: 8px 10px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  cursor: pointer;
+}
+
+.style-btn.active {
+  background: var(--surface-l3);
+  color: var(--text-on-invert);
+}
+
+.style-btn-name {
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.style-btn-sub {
+  font-size: 10px;
+  opacity: 0.85;
+}
+
+.stage-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.stage-enemy-style {
+  background: var(--accent-enemy);
+  color: #f4f7fa;
+}
+
+.title-footer-links {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+/* 戦略画面（時間停止オーバーレイ） */
+.overlay-strategy {
+  background: var(--strategy-tint);
+}
+
+.strategy-panel {
+  width: min(1080px, 100%);
+  max-height: calc(100vh - 28px);
+  overflow-y: auto;
+  background: var(--surface-l1);
+  color: var(--text-primary);
+  padding: 14px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.strategy-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.strategy-head h2 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.strategy-badges {
+  display: flex;
+  gap: 6px;
+}
+
+.strategy-grid {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 16px;
+}
+
+.strategy-col h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.strat-subhead {
+  margin-top: 8px !important;
+}
+
+.strat-hint {
+  margin: 0 0 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.strategy-slots-board {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 5px;
+}
+
+.strat-slot {
+  border: none;
+  background: var(--surface-l2);
+  color: var(--text-primary);
+  padding: 6px 9px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  cursor: pointer;
+}
+
+.strat-slot-empty {
+  background: var(--surface-l0);
+  color: var(--text-muted);
+}
+
+.strat-slot.is-selected {
+  background: var(--surface-l3);
+  color: var(--text-on-invert);
+}
+
+.strat-slot.is-targetable {
+  background: color-mix(in srgb, var(--special-cool) 30%, var(--surface-l2));
+}
+
+.ss-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  opacity: 0.85;
+}
+
+.ss-unit {
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.ss-meta {
+  font-size: 10px;
+  opacity: 0.88;
+}
+
+.strategy-autofire-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.strat-sp-row {
+  background: var(--surface-l2);
+  padding: 4px 8px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.strat-sp-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.strat-sp-name {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.strat-sp-sub {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.strat-toggle {
+  border: none;
+  background: var(--surface-l1);
+  color: var(--text-primary);
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.strat-toggle.is-on {
+  background: var(--special-auto-on);
+  color: #f4f7fa;
+}
+
+.strat-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0 3px;
+  font-size: 11px;
+}
+
+.strat-table th,
+.strat-table td {
+  padding: 6px 6px;
+  background: var(--surface-l2);
+  text-align: left;
+}
+
+.strat-row-enemy td {
+  background: color-mix(in srgb, var(--accent-enemy) 18%, var(--surface-l2));
+}
+
+.strat-row-ally td {
+  background: color-mix(in srgb, var(--accent-team) 16%, var(--surface-l2));
+}
+
+.strat-row-breach td {
+  background: var(--alert-breach);
+  color: #f4f7fa;
+}
+
+.strategy-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding-top: 6px;
+}
+
+.strategy-sub-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* 設定・ローディング・WebGL2エラー */
+.loading-panel,
+.error-panel {
+  width: min(520px, 100%);
+  background: var(--surface-l1);
+  color: var(--text-primary);
+  padding: 24px;
+}
+
+.error-panel {
+  padding-left: 28px;
+  position: relative;
+}
+
+.error-panel::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background: var(--accent-red-single);
+}
+
+.settings-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  background: var(--surface-l2);
+  padding: 10px 12px;
+  margin-bottom: 6px;
+}
+
+.settings-label {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.settings-links {
+  display: flex;
+  gap: 10px;
+  margin: 12px 0;
 }
